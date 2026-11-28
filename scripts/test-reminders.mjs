@@ -25,10 +25,14 @@ const { weekdayIndex } = await load('src/lib/utils/tasks.ts');
 
 const {
   DEFAULT_REMINDERS,
+  PLAN_MAX_AGE_HOURS,
+  PLAN_VERSION,
   REMINDER_MAX_ITEMS,
   buildReminders,
   leadLabel,
+  normalizePlanState,
   normalizeReminderSettings,
+  planNeedsWrite,
   planSignature,
   reminderLabel,
   remindersSummary,
@@ -369,6 +373,50 @@ console.log('\nплан для Firestore');
     toPlanItems([{ at: Number.NaN, title: 'x', body: '', tag: 'bad', kind: 'event', url: '' }]).length === 0,
     'битая дата в плане отбрасывается'
   );
+}
+
+// --- 9. локальный отпечаток не отменяет проверку облака ---
+console.log('\nplanNeedsWrite');
+{
+  const item = {
+    key: 'event:e1',
+    at: new Date(NOW.getTime() + 60_000).toISOString(),
+    title: 'Созвон',
+    body: '',
+    tag: 'event:e1',
+    url: '#/calendar'
+  };
+  const fresh = {
+    exists: true,
+    version: PLAN_VERSION,
+    updatedAt: new Date(NOW.getTime() - 3_600_000).toISOString(),
+    items: [item]
+  };
+  const hoursAgo = (hours) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+
+  check(!planNeedsWrite(fresh, 1, { now: NOW }), 'свежий план с тем же отпечатком не переписывается');
+  check(planNeedsWrite(null, 1, { now: NOW }), 'документа нет — план пишем');
+  check(planNeedsWrite({ exists: false }, 0, { now: NOW }), 'снимок без документа — план пишем');
+  check(planNeedsWrite(undefined, 1, { now: NOW }), 'неизвестное состояние — план пишем');
+  check(planNeedsWrite({ ...fresh, version: PLAN_VERSION + 1 }, 1, { now: NOW }), 'другой формат плана — переписываем');
+  check(planNeedsWrite({ ...fresh, items: [] }, 2, { now: NOW }), 'в облаке пусто, локально нет — пишем');
+  check(!planNeedsWrite({ ...fresh, items: [] }, 0, { now: NOW }), 'пусто и там, и там — писать нечего');
+  check(planNeedsWrite({ ...fresh, items: 'нет' }, 1, { now: NOW }), 'items не массив — переписываем');
+  check(planNeedsWrite({ ...fresh, updatedAt: hoursAgo(PLAN_MAX_AGE_HOURS + 1) }, 1, { now: NOW }), 'план старше порога — переписываем');
+  check(!planNeedsWrite({ ...fresh, updatedAt: hoursAgo(PLAN_MAX_AGE_HOURS - 1) }, 1, { now: NOW }), 'план в пределах порога — не трогаем');
+  check(planNeedsWrite({ ...fresh, updatedAt: '' }, 1, { now: NOW }), 'битая дата обновления — пишем');
+  check(planNeedsWrite({ ...fresh, updatedAt: hoursAgo(1) }, 1, { now: NOW, maxAgeHours: 0 }), 'свой порог свежести учитывается');
+}
+
+// --- 10. состояние плана из pushState ---
+console.log('\nnormalizePlanState');
+{
+  check(normalizePlanState('ok') === 'ok', 'ok переносится');
+  check(normalizePlanState('empty') === 'empty', 'empty переносится');
+  check(normalizePlanState('stale') === 'stale', 'stale переносится');
+  check(normalizePlanState('что-то') === 'unknown', 'неизвестное значение — unknown');
+  check(normalizePlanState(null) === 'unknown', 'null — unknown');
+  check(normalizePlanState(undefined) === 'unknown', 'пустое поле — unknown');
 }
 
 console.log(`\n${total - failures.length}/${total} проверок пройдено`);

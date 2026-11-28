@@ -50,4 +50,34 @@ class SyncStore {
   }
 }
 
+/** Слушатель смены пользователя: `true` — вход выполнен, `false` — выход. */
+export type SyncUserListener = (signedIn: boolean) => void;
+
+const userListeners = new Set<SyncUserListener>();
+
+/**
+ * Подписка на появление и потерю пользователя. Обычный `Set`, а не руны:
+ * событие приходит из движка синхронизации, где реактивность не нужна.
+ * Нужна push-клиенту: до входа план записать некуда, а после входа его
+ * нужно собрать сразу, не дожидаясь получасового heartbeat.
+ */
+export function onSyncUser(listener: SyncUserListener): () => void {
+  userListeners.add(listener);
+  return () => {
+    userListeners.delete(listener);
+  };
+}
+
+/** Движок синхронизации вызывает после того, как `sync.user` изменился. */
+export function notifySyncUser(): void {
+  const signedIn = sync.user !== null;
+  for (const listener of userListeners) {
+    try {
+      listener(signedIn);
+    } catch {
+      /* подписчик не должен ломать вход и синхронизацию */
+    }
+  }
+}
+
 export const sync = new SyncStore();

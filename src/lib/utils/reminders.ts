@@ -318,6 +318,74 @@ export function planSignature(items: ReminderPlanItem[], leadMinutes = 0): strin
   return `${Math.max(0, Math.round(leadMinutes))}|${items.map((item) => `${item.key}@${item.at}`).join('|')}`;
 }
 
+/**
+ * Что отправитель записал о плане устройства (`pushState.planState`):
+ * `empty` — отправлять нечего, `stale` — всё в плане уже прошло.
+ */
+export type ReminderPlanState = 'unknown' | 'ok' | 'empty' | 'stale';
+
+/** Приводит значение из Firestore к известному состоянию плана. */
+export function normalizePlanState(value: unknown): ReminderPlanState {
+  return value === 'ok' || value === 'empty' || value === 'stale' ? value : 'unknown';
+}
+
+/**
+ * Сколько часов документ плана считается свежим, если локальный отпечаток
+ * совпал. Отпечаток живёт в браузере, а план — в Firestore: за это время его
+ * могли удалить вместе с мёртвой подпиской или переписать вручную.
+ */
+export const PLAN_MAX_AGE_HOURS = 6;
+
+/** Документ плана в объёме, достаточном для проверки свежести. */
+export interface RemotePlanLike {
+  /** `false` — документа нет (снимок Firestore); отсутствует — неизвестно. */
+  exists?: boolean;
+  version?: unknown;
+  updatedAt?: unknown;
+  items?: unknown;
+}
+
+/** ISO-строка, число или Firestore Timestamp → миллисекунды; 0 — значения нет. */
+function planMs(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  const stamp = value as { toMillis?: () => number } | null;
+  if (stamp && typeof stamp.toMillis === 'function') {
+    const ms = stamp.toMillis();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  return 0;
+}
+
+/**
+ * Нужно ли переписать план, хотя локальный отпечаток расписания совпал.
+ *
+ * Причины писать заново: документа нет (отправитель удалил его вместе с
+ * мёртвой подпиской), в облаке другой формат (`version`), пустой список при
+ * непустом локальном или план не обновлялся дольше `PLAN_MAX_AGE_HOURS`.
+ * Без этой проверки план не восстанавливался до ближайшего `force`-вызова.
+ */
+export function planNeedsWrite(
+  remote: RemotePlanLike | null | undefined,
+  localItems = 0,
+  opts: { now?: Date | number; maxAgeHours?: number } = {}
+): boolean {
+  if (!remote || remote.exists === false) return true;
+  if (Number(remote.version) !== PLAN_VERSION) return true;
+  if (!Array.isArray(remote.items)) return true;
+  if (remote.items.length === 0 && localItems > 0) return true;
+  const updatedAt = planMs(remote.updatedAt);
+  if (!updatedAt) return true;
+  const now = opts.now instanceof Date ? opts.now.getTime() : Number(opts.now ?? Date.now());
+  if (!Number.isFinite(now)) return false;
+  const hours = Number(opts.maxAgeHours);
+  const maxAgeMs = (Number.isFinite(hours) ? hours : PLAN_MAX_AGE_HOURS) * 3_600_000;
+  return now - updatedAt > maxAgeMs;
+}
+
 /** Локальные «ЧЧ:ММ» произвольного момента. */
 export function localTimeOf(value: Date | number): string {
   const d = value instanceof Date ? value : new Date(value);

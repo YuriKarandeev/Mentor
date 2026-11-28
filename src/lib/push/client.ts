@@ -24,16 +24,20 @@ import { allEvents, allObligations, allTasks, getKv, setKv } from '../db/db';
 import { settings } from '../stores/settings.svelte';
 import { loadFirebase, syncConfigured, type FirestoreModule } from '../sync/firebase';
 import { onLocalChange } from '../sync/signal';
-import { sync } from '../sync/state.svelte';
+import { onSyncUser, sync } from '../sync/state.svelte';
 import { uid } from '../utils/ids';
 import {
   buildReminders,
+  normalizePlanState,
   normalizeReminderSettings,
+  planNeedsWrite,
   planSignature,
   PLAN_VERSION,
   toPlanItems,
+  type RemotePlanLike,
   type ReminderDraft,
   type ReminderPlanItem,
+  type ReminderPlanState,
   type ReminderSettings
 } from '../utils/reminders';
 import { VAPID_PUBLIC_KEY, pushConfigured } from './config';
@@ -69,7 +73,36 @@ export interface ReminderStatus {
   lastError: string;
   /** Момент запроса «проверить доставку» или 0, если запроса нет. */
   pendingTest: number;
+  /** Состояние плана по данным отправителя: пустой, устаревший или в порядке. */
+  planState: ReminderPlanState;
+  /** Сколько элементов в плане по данным отправителя. */
+  planCount: number;
+  /** Ближайшее напоминание плана (мс) или 0, если впереди ничего нет. */
+  planNextAt: number;
+  /** Когда приложение последний раз записывало план (мс) или 0. */
+  planUpdatedAt: number;
 }
+
+/** `pushState` глазами карточки настроек: пока отправитель молчит — нули. */
+interface ServerState {
+  lastRunAt: number;
+  lastError: string;
+  pendingTest: number;
+  planState: ReminderPlanState;
+  planCount: number;
+  planNextAt: number;
+  planUpdatedAt: number;
+}
+
+const NO_SERVER_STATE: ServerState = {
+  lastRunAt: 0,
+  lastError: '',
+  pendingTest: 0,
+  planState: 'unknown',
+  planCount: 0,
+  planNextAt: 0,
+  planUpdatedAt: 0
+};
 
 export interface ReminderRefresh {
   planned: number;
@@ -96,6 +129,20 @@ function deviceRef(target: Cloud, collection: 'push' | 'pushPlan' | 'pushState',
   return target.fs.doc(target.db, 'users', target.userId, collection, deviceId);
 }
 
+/**
+ * Документ плана из Firestore — чтобы не доверять одному локальному отпечатку.
+ * Ошибка чтения означает «состояние неизвестно»: записать план важнее, чем
+ * сэкономить одну запись, иначе он так и останется пустым в облаке.
+ */
+async function readRemotePlan(target: Cloud): Promise<RemotePlanLike> {
+  try {
+    const snap = await target.fs.getDoc(deviceRef(target, 'pushPlan', await deviceKey()));
+    return snap.exists() ? (snap.data() as RemotePlanLike) : { exists: false };
+  } catch {
+    return {};
+  }
+}
+
 /** Часовой пояс устройства — для диагностики в отправителе. */
 function timeZone(): string {
   try {
@@ -118,6 +165,12 @@ function parseMs(value: unknown): number {
     return Number.isFinite(ms) ? ms : 0;
   }
   return 0;
+}
+
+/** Неотрицательное целое из Firestore; 0 — значения нет или оно битое. */
+function parseCount(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 }
 
 /** Сообщение, если напоминания включить нельзя. Пустая строка — всё готово. */
@@ -262,7 +315,12 @@ export async function refreshReminders(opts: { force?: boolean } = {}): Promise<
   const items = toPlanItems(await plannedReminders());
   const hash = planSignature(items, reminders.leadMinutes);
   const stored = await getKv<string>(HASH_KEY, '');
-  if (!opts.force && stored === hash) return { planned: items.length, sent: false };
+  if (!opts.force && stored === hash) {
+    // Расписание не изменилось, но документ в облаке мог исчезнуть или устареть:
+    // тогда план всё равно перезаписываем (дефект PUSH-1 — «тишина без ошибки»).
+    const remote = await readRemotePlan(target);
+    if (!planNeedsWrite(remote, items.length)) return { planned: items.length, sent: false };
+  }
 
   await savePlan(target, items, reminders);
   await setKv(HASH_KEY, hash);
@@ -339,10 +397,13 @@ export async function requestServerTest(): Promise<void> {
   );
 }
 
-/** Что отправитель записал о последнем запуске: время, ошибку и запрос теста. */
-async function readServerState(): Promise<{ lastRunAt: number; lastError: string; pendingTest: number }> {
+/**
+ * Что отправитель записал о последнем запуске: время, ошибку, запрос теста и
+ * состояние плана (пустой/устаревший/в порядке).
+ */
+async function readServerState(): Promise<ServerState> {
   const target = await cloud().catch(() => null);
-  if (!target) return { lastRunAt: 0, lastError: '', pendingTest: 0 };
+  if (!target) return NO_SERVER_STATE;
   try {
     const deviceId = await deviceKey();
     const [stateSnap, planSnap] = await Promise.all([
@@ -354,11 +415,15 @@ async function readServerState(): Promise<{ lastRunAt: number; lastError: string
     return {
       lastRunAt: parseMs(state.lastRunAt),
       lastError: typeof state.lastError === 'string' ? state.lastError : '',
-      pendingTest: parseMs(plan.testAt)
+      pendingTest: parseMs(plan.testAt),
+      planState: normalizePlanState(state.planState),
+      planCount: parseCount(state.planCount),
+      planNextAt: parseMs(state.planNextAt),
+      planUpdatedAt: parseMs(state.planUpdatedAt)
     };
   } catch {
     // Нет сети или правила не пускают — карточка покажет «сервер ещё не отвечал».
-    return { lastRunAt: 0, lastError: '', pendingTest: 0 };
+    return NO_SERVER_STATE;
   }
 }
 
@@ -389,7 +454,7 @@ export async function readStatus(): Promise<ReminderStatus> {
       subscribed = false;
     }
   }
-  const server = signedIn && configured ? await readServerState() : { lastRunAt: 0, lastError: '', pendingTest: 0 };
+  const server = signedIn && configured ? await readServerState() : NO_SERVER_STATE;
   return {
     supported,
     permission,
@@ -402,7 +467,11 @@ export async function readStatus(): Promise<ReminderStatus> {
     ios: isIos(),
     lastRunAt: server.lastRunAt,
     lastError: server.lastError,
-    pendingTest: server.pendingTest
+    pendingTest: server.pendingTest,
+    planState: server.planState,
+    planCount: server.planCount,
+    planNextAt: server.planNextAt,
+    planUpdatedAt: server.planUpdatedAt
   };
 }
 
@@ -440,15 +509,22 @@ async function runRefresh(): Promise<void> {
 
 /**
  * Запускается один раз при старте приложения. План пересчитывается после любой
- * локальной правки, при возврате на вкладку, после появления сети и раз в
- * полчаса. Проверки по таймеру идут с `force`: отправитель мог удалить план
- * вместе с мёртвой подпиской, и тогда его нужно записать заново даже при
- * неизменившемся расписании.
+ * локальной правки, при возврате на вкладку, после появления сети, сразу после
+ * входа в аккаунт и раз в полчаса. Проверки по таймеру идут с `force`:
+ * отправитель мог удалить план вместе с мёртвой подпиской, и тогда его нужно
+ * записать заново даже при неизменившемся расписании.
+ *
+ * Важен именно вход: при первом старте сессия Firebase восстанавливается позже,
+ * чем срабатывает стартовый таймер, и без этой подписки план оставался пустым
+ * до получасового heartbeat (дефект PUSH-1).
  */
 export function initReminders(): void {
   if (started || typeof window === 'undefined') return;
   started = true;
   onLocalChange(() => scheduleRefresh());
+  onSyncUser((signedIn) => {
+    if (signedIn) scheduleRefresh(0, true);
+  });
   window.addEventListener('online', () => scheduleRefresh(1000, true));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') scheduleRefresh(1000, true);

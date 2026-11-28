@@ -76,7 +76,7 @@ import {
 } from './model';
 import { validMonth } from '../utils/budget';
 import { onLocalChange } from './signal';
-import { sync } from './state.svelte';
+import { notifySyncUser, sync } from './state.svelte';
 
 const CURSORS_KEY = 'sync:cursors';
 const AUTO_KEY = 'sync:auto';
@@ -184,6 +184,8 @@ async function handleUser(fb: Firebase, user: User | null): Promise<void> {
     sync.user = null;
     sync.pending = 0;
     sync.status = SYNC_ENABLED ? 'signed-out' : 'off';
+    // Выход: push-клиент не должен больше писать план от прошлого пользователя.
+    notifySyncUser();
     return;
   }
   ctx = { uid: user.uid, fb };
@@ -193,6 +195,8 @@ async function handleUser(fb: Firebase, user: User | null): Promise<void> {
     name: user.displayName ?? '',
     photo: user.photoURL ?? ''
   };
+  // Вход: план напоминаний собирается сразу, а не через полчаса по heartbeat.
+  notifySyncUser();
   startLoop();
   await syncOnce('sign-in');
 }
