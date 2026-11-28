@@ -8,7 +8,7 @@
  * Схема данных (её пишет приложение, см. `src/lib/push/client.ts`):
  *   users/{uid}/push/{deviceId}      — endpoint + keys подписки
  *   users/{uid}/pushPlan/{deviceId}  — { items: [{ key, at, title, body, tag, url }], testAt? }
- *   users/{uid}/pushState/{deviceId} — { sent: { key: ISO }, lastRunAt, lastError }
+ *   users/{uid}/pushState/{deviceId} — { sent: { key: ISO }, lastRunAt, lastError, planState }
  */
 
 /** Сколько уведомлений отправляем устройству за один запуск. */
@@ -87,6 +87,30 @@ export function dueNow(plan, { now = Date.now(), sent = {}, limit = MAX_PER_RUN 
   }
   due.sort((a, b) => (a.at === b.at ? a.key.localeCompare(b.key) : a.at - b.at));
   return due.slice(0, Math.max(0, Math.trunc(limit)));
+}
+
+/**
+ * Что сейчас лежит в плане устройства — для диагностики в `pushState`.
+ *
+ * `empty` — валидных элементов нет вообще; `stale` — все они уже в прошлом
+ * и старше окна `graceMs`, то есть приложение давно не пересобирало план.
+ * Раньше оба случая выглядели как «тишина без ошибки»: `lastError` пуст,
+ * уведомлений нет, и понять причину по карточке настроек было нельзя.
+ */
+export function planState(plan, now = Date.now(), graceMs = GRACE_MS) {
+  const items = planItems(plan);
+  if (!items.length) return { state: 'empty', count: 0, nextAt: 0 };
+  let nextAt = 0;
+  let recent = false;
+  for (const item of items) {
+    if (item.at > now) {
+      if (!nextAt || item.at < nextAt) nextAt = item.at;
+    } else if (now - item.at <= graceMs) {
+      recent = true;
+    }
+  }
+  if (!nextAt && !recent) return { state: 'stale', count: items.length, nextAt: 0 };
+  return { state: 'ok', count: items.length, nextAt };
 }
 
 /** Убирает из `sent` отметки старше `ttl`: документ не должен расти вечно. */

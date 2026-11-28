@@ -991,6 +991,26 @@
             после ближайшего запуска по расписанию.
           </p>
         {/if}
+        {#if reminderStatus.planState === 'empty'}
+          <div class="err">
+            План пуст: отправлять нечего. Добавьте событие или дело со временем — план пересоберётся
+            сам через несколько секунд после правки.
+          </div>
+        {:else if reminderStatus.planState === 'stale'}
+          <div class="err">
+            План устарел: все напоминания в нём уже прошли. Нажмите «Обновить расписание», чтобы
+            собрать его заново, — иначе новых уведомлений не будет.
+          </div>
+        {:else if reminderStatus.planState === 'ok'}
+          <p class="mute tiny">
+            В плане {reminderStatus.planCount} напоминаний{#if reminderStatus.planNextAt > 0}, ближайшее — {formatDate(
+              reminderStatus.planNextAt
+            )}{/if}.
+          </p>
+          {#if reminderStatus.planUpdatedAt > 0}
+            <p class="mute tiny">План записан {formatDate(reminderStatus.planUpdatedAt)}.</p>
+          {/if}
+        {/if}
         {#if reminderStatus.lastError}
           <div class="err">Последняя ошибка доставки: {reminderStatus.lastError}</div>
         {/if}

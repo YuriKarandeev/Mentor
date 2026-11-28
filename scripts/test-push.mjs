@@ -26,6 +26,7 @@ const {
   parseMs,
   pendingTestAt,
   planItems,
+  planState,
   pruneSent,
   pushPayload,
   shouldDropSubscription,
@@ -215,7 +216,37 @@ console.log('\nclip');
   check(clip(undefined, 10) === '', 'undefined — пустая строка');
 }
 
-// --- 10. статические проверки файлов ---
+// --- 10. состояние плана для диагностики «тишины» ---
+console.log('\nplanState');
+{
+  check(planState({}, NOW).state === 'empty', 'план без элементов — empty');
+  check(planState({ items: [] }, NOW).state === 'empty', 'пустой массив — empty');
+  check(planState({ items: [{ key: 'k', at: 'вчера' }] }, NOW).state === 'empty', 'битые элементы не считаются');
+
+  const empty = planState({ items: [] }, NOW);
+  check(empty.count === 0 && empty.nextAt === 0, 'у пустого плана нет счётчика и ближайшего', JSON.stringify(empty));
+
+  const ahead = planState({ items: [item('a', 30 * minute), item('b', 5 * minute)] }, NOW);
+  check(ahead.state === 'ok', 'будущие элементы — ok', ahead.state);
+  check(ahead.count === 2, 'счётчик считает элементы', String(ahead.count));
+  check(ahead.nextAt === NOW + 5 * minute, 'ближайшее — самый ранний элемент', iso(ahead.nextAt - NOW));
+
+  const recent = planState({ items: [item('c', -minute)] }, NOW);
+  check(recent.state === 'ok', 'недавно прошедшее напоминание — ещё ok', recent.state);
+  check(recent.nextAt === 0, 'впереди ничего нет — nextAt 0');
+
+  const stale = planState({ items: [item('d', -GRACE_MS - minute)] }, NOW);
+  check(stale.state === 'stale', 'всё в прошлом — stale', stale.state);
+  check(stale.count === 1, 'у stale есть счётчик', String(stale.count));
+  check(stale.nextAt === 0, 'у stale нет ближайшего');
+
+  check(planState({ items: [item('e', -GRACE_MS)] }, NOW).state === 'ok', 'граница grace ещё считается свежей');
+
+  const mixed = planState({ items: [item('f', -GRACE_MS - minute), item('g', 10 * minute)] }, NOW);
+  check(mixed.state === 'ok' && mixed.nextAt === NOW + 10 * minute, 'будущее спасает план от stale');
+}
+
+// --- 11. статические проверки файлов ---
 console.log('\nфайлы отправителя');
 {
   const lib = fs.readFileSync(path.resolve('_push/lib.mjs'), 'utf8');
@@ -226,6 +257,7 @@ console.log('\nфайлы отправителя');
   check(send.includes('web-push'), 'отправитель использует web-push');
   check(send.includes('FIREBASE_SERVICE_ACCOUNT'), 'отправитель читает сервисный аккаунт из секретов');
   check(send.includes('pushState'), 'отправитель пишет отметки в pushState');
+  check(send.includes('planState'), 'отправитель пишет состояние плана в pushState');
   check(workflow.includes("cron: '*/5 * * * *'"), 'workflow запускается каждые 5 минут');
   check(workflow.includes('workflow_dispatch'), 'workflow можно запустить вручную');
   check(workflow.includes('VAPID_PRIVATE_KEY'), 'приватный ключ берётся из секретов');

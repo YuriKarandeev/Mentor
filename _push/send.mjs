@@ -9,8 +9,8 @@
  *  3. выбирает созревшие элементы (`dueNow`), отправляет их через `web-push`
  *     и отмечает отправленное в `pushState.sent` (дедупликация);
  *  4. удаляет подписки, которые браузер отозвал (404/410);
- *  5. пишет `lastRunAt`/`lastError` — по ним карточка настроек показывает,
- *     что рассылка жива.
+ *  5. пишет `lastRunAt`, `lastError` и `planState` (план пуст, устарел или в
+ *     порядке) — по ним карточка настроек показывает, жива ли рассылка.
  *
  * Режимы (`PUSH_MODE`):
  *  - `send`    — обычная рассылка (cron и ручной запуск по умолчанию);
@@ -29,8 +29,9 @@ import {
   clip,
   dueNow,
   missingSecrets,
+  parseMs,
   pendingTestAt,
-  planItems,
+  planState,
   pruneSent,
   pushPayload,
   shouldDropSubscription,
@@ -138,7 +139,17 @@ async function handleDevice({ userRef, deviceId, subscription, mode, now }) {
   const plan = planSnap.exists ? planSnap.data() ?? {} : {};
   const state = stateSnap.exists ? stateSnap.data() ?? {} : {};
   const sentMap = pruneSent(state.sent, now);
-  const planned = planItems(plan).length;
+  const info = planState(plan, now);
+  const planned = info.count;
+  const planUpdatedAt = parseMs(plan.updatedAt);
+  // Диагностика «тишины»: пустой или просроченный план теперь видно в pushState,
+  // а не только по отсутствию уведомлений.
+  const planFields = {
+    planState: info.state,
+    planCount: info.count,
+    planNextAt: info.nextAt ? iso(info.nextAt) : '',
+    planUpdatedAt: Number.isFinite(planUpdatedAt) ? iso(planUpdatedAt) : ''
+  };
 
   const testAt = pendingTestAt(plan, state, now);
   const entries = [];
@@ -153,7 +164,10 @@ async function handleDevice({ userRef, deviceId, subscription, mode, now }) {
 
   if (!entries.length) {
     if (mode !== 'dry-run') {
-      await stateRef.set({ lastRunAt: iso(now), lastError: '', updatedAt: iso(now) }, { merge: true });
+      await stateRef.set(
+        { lastRunAt: iso(now), lastError: '', updatedAt: iso(now), ...planFields },
+        { merge: true }
+      );
     }
     return { sent: 0, failed: 0, planned, drop: false };
   }
@@ -170,7 +184,8 @@ async function handleDevice({ userRef, deviceId, subscription, mode, now }) {
     sent: pruneSent({ ...sentMap, ...result.marked }, now),
     lastRunAt: iso(now),
     lastError: clip(result.lastError, 300),
-    updatedAt: iso(now)
+    updatedAt: iso(now),
+    ...planFields
   };
   if (result.testSent && testAt > 0) patch.lastTestAt = iso(testAt);
   await stateRef.set(patch, { merge: true });

@@ -49,9 +49,17 @@ users/{uid}/
   snapshots/{YYYY-MM-DD} { date, assetsTotal, liabilitiesTotal, netWorth, notes, createdAt, updatedAt, srvUpdatedAt }
   push/{deviceId}      { endpoint, keys{p256dh,auth}, label, ua, timeZone, updatedAt }
   pushPlan/{deviceId}  { items[{key,at,title,body,tag,url}], leadMinutes, timeZone, version, testAt? }
-  pushState/{deviceId} { sent{key:ISO}, lastRunAt, lastTestAt, lastError, updatedAt }
+  pushState/{deviceId} { sent{key:ISO}, lastRunAt, lastTestAt, lastError, planState, planCount, planNextAt, planUpdatedAt, updatedAt }
   tombstones/{type:id} { type, refId, deletedAt, origin, srvUpdatedAt }
 ```
+
+План пишет приложение: после каждой правки данных, при открытии, после входа в аккаунт и при
+возврате на вкладку. Локальный отпечаток расписания (`planSignature` в `kv`) экономит записи, но
+не отменяет проверку документа: если `pushPlan` исчез (отправитель удаляет его вместе с мёртвой
+подпиской), у него другая `version`, пустой `items` при непустом локальном плане или `updatedAt`
+старше шести часов, план записывается заново. `pushState.planState` (`ok`/`empty`/`stale`) —
+ответ отправителя о том, что он видит; карточка «Настройки → Напоминания» показывает его словами,
+поэтому пустой или просроченный план больше не выглядит как молчание без ошибки.
 
 События календаря живут отдельной коллекцией: они не привязаны к теме, поэтому удаление темы
 их не затрагивает. Дата хранится строкой `ГГГГ-ММ-ДД` (локальный день пользователя), время —
