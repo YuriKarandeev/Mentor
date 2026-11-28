@@ -11,20 +11,32 @@
   import {
     applyBudgetActions,
     describeBudgetActions,
+    type AccountChangeSet,
     type AssetChangeSet,
+    type CategoryChangeSet,
+    type ObligationChangeSet,
     type TransactionChangeSet
   } from '../api/budget-actions';
-  import { buildBudgetPrompt, buildPlannerContext } from '../api/prompts';
+  import {
+    applyProjectActions,
+    describeProjectActions,
+    type CardChangeSet,
+    type ProjectChangeSet
+  } from '../api/project-actions';
+  import { buildBudgetPrompt, buildPlannerContext, buildProjectsPrompt } from '../api/prompts';
   import {
     allAccounts,
     allAssets,
     allCategories,
     allEvents,
     allObligations,
+    allProjectCards,
+    allProjects,
     allTasks,
     allTransactions,
     applyBudgetChanges,
     applyPlannerChanges,
+    applyProjectChanges,
     ensureBudgetDefaults
   } from '../db/db';
   import { router } from '../router.svelte';
@@ -41,12 +53,17 @@
     actions?: string[];
     /** Что пропущено: несуществующий id, битая дата, лимит действий. */
     skipped?: string[];
-    /** Обратные операции для кнопки «Отменить» — календарь и деньги вместе. */
+    /** Обратные операции для кнопки «Отменить» — календарь, деньги и проекты вместе. */
     undo?: {
       events: EventChangeSet;
       tasks: TaskChangeSet;
       transactions: TransactionChangeSet;
       assets: AssetChangeSet;
+      accounts: AccountChangeSet;
+      categories: CategoryChangeSet;
+      obligations: ObligationChangeSet;
+      projects: ProjectChangeSet;
+      cards: CardChangeSet;
     };
     undone?: boolean;
     error?: string;
@@ -57,7 +74,7 @@
     'Поставь на завтра в 18:00 занятие по SQL',
     'Добавь дело «зарядка» каждый день в 8:00',
     'Запиши расход 500 ₽ на продукты',
-    'Сколько у меня на карте?'
+    'Добавь в проект «Ремонт» карточку «Выбрать плитку»'
   ];
 
   let messages = $state<ChatNote[]>([]);
@@ -102,21 +119,33 @@
     abort = new AbortController();
 
     try {
-      const [events, tasks, accounts, categories, obligations, transactions, assets] =
-        await Promise.all([
-          allEvents(),
-          allTasks(),
-          allAccounts(),
-          allCategories(),
-          allObligations(),
-          allTransactions(),
-          allAssets()
-        ]);
+      const [
+        events,
+        tasks,
+        accounts,
+        categories,
+        obligations,
+        transactions,
+        assets,
+        projects,
+        cards
+      ] = await Promise.all([
+        allEvents(),
+        allTasks(),
+        allAccounts(),
+        allCategories(),
+        allObligations(),
+        allTransactions(),
+        allAssets(),
+        allProjects(),
+        allProjectCards()
+      ]);
       const result = await plannerTurn({
         settings: settings.data,
         context: {
           ...buildPlannerContext({ events, tasks }),
-          budget: buildBudgetPrompt({ accounts, categories, obligations, transactions })
+          budget: buildBudgetPrompt({ accounts, categories, obligations, assets, transactions }),
+          projects: buildProjectsPrompt({ projects, cards })
         },
         history,
         signal: abort.signal
@@ -127,11 +156,14 @@
         accounts,
         categories,
         obligations,
-        assets
+        assets,
+        transactions
       });
+      const boards = applyProjectActions(result.projectActions, { projects, cards });
 
       const plannerChanges = plan.changes;
       const moneyChanges = money.changes;
+      const projectChanges = boards.changes;
       const touched =
         plannerChanges.events.put.length +
         plannerChanges.events.remove.length +
@@ -139,15 +171,27 @@
         plannerChanges.tasks.remove.length +
         moneyChanges.transactions.put.length +
         moneyChanges.transactions.remove.length +
-        moneyChanges.assets.put.length;
+        moneyChanges.accounts.put.length +
+        moneyChanges.accounts.remove.length +
+        moneyChanges.categories.put.length +
+        moneyChanges.categories.remove.length +
+        moneyChanges.obligations.put.length +
+        moneyChanges.obligations.remove.length +
+        moneyChanges.assets.put.length +
+        projectChanges.projects.put.length +
+        projectChanges.projects.remove.length +
+        projectChanges.cards.put.length +
+        projectChanges.cards.remove.length;
       if (plan.applied.length > 0) await applyPlannerChanges(plannerChanges);
       if (money.applied.length > 0) await applyBudgetChanges(moneyChanges);
+      if (boards.applied.length > 0) await applyProjectChanges(projectChanges);
 
-      const applied = plan.applied.length + money.applied.length;
-      const skipped = [...plan.skipped, ...money.skipped];
+      const applied = plan.applied.length + money.applied.length + boards.applied.length;
+      const skipped = [...plan.skipped, ...money.skipped, ...boards.skipped];
       const labels = [
         ...describePlannerActions(result.actions, { events, tasks }),
-        ...describeBudgetActions(result.moneyActions, { accounts, categories, obligations, assets })
+        ...describeBudgetActions(result.moneyActions, { accounts, categories, obligations, assets, transactions }),
+        ...describeProjectActions(result.projectActions, { projects, cards })
       ];
 
       const note: ChatNote = {
@@ -162,7 +206,12 @@
                 events: plan.undo.events,
                 tasks: plan.undo.tasks,
                 transactions: money.undo.transactions,
-                assets: money.undo.assets
+                assets: money.undo.assets,
+                accounts: money.undo.accounts,
+                categories: money.undo.categories,
+                obligations: money.undo.obligations,
+                projects: boards.undo.projects,
+                cards: boards.undo.cards
               }
             : undefined,
         error: result.error
@@ -199,8 +248,12 @@
       await applyPlannerChanges({ events: note.undo.events, tasks: note.undo.tasks });
       await applyBudgetChanges({
         transactions: note.undo.transactions,
-        assets: note.undo.assets
+        assets: note.undo.assets,
+        accounts: note.undo.accounts,
+        categories: note.undo.categories,
+        obligations: note.undo.obligations
       });
+      await applyProjectChanges({ projects: note.undo.projects, cards: note.undo.cards });
       messages = messages.map((m) => (m.id === note.id ? { ...m, undone: true } : m));
       toasts.success('Изменения отменены');
     } catch (e) {
@@ -212,14 +265,15 @@
 <div class="page">
   <header class="page-head">
     <div>
-      <h1>Помощник календаря, дел и бюджета</h1>
+      <h1>Помощник календаря, дел, бюджета и проектов</h1>
       <p class="muted small">
-        Спросите словами — события, дела и траты появятся в приложении. Любую пачку изменений можно отменить.
+        Спросите словами — события, дела, траты и карточки проектов появятся в приложении. Любую пачку изменений можно отменить.
       </p>
     </div>
     <div class="row wrap">
       <button class="btn btn-sm" onclick={() => router.go('/calendar')}>Календарь</button>
       <button class="btn btn-sm" onclick={() => router.go('/budget')}>Бюджет</button>
+      <button class="btn btn-sm" onclick={() => router.go('/projects')}>Проекты</button>
     </div>
   </header>
 

@@ -479,11 +479,40 @@ const testObligations = [
 const testAssets = [
   { id: 'ast-debt', title: 'Долг', kind: 'liability', assetClass: 'loan', value: 10000000, ratePercent: 0, notes: '', ...stamp }
 ];
+const testTransactions = [
+  {
+    id: 'tx-food',
+    date: '2026-11-20',
+    type: 'expense',
+    amount: 120000,
+    accountId: 'acc-card',
+    toAccountId: '',
+    categoryId: 'exp:food',
+    payee: 'Пятёрочка',
+    notes: '',
+    obligationId: '',
+    ...stamp
+  },
+  {
+    id: 'tx-save',
+    date: '2026-11-25',
+    type: 'transfer',
+    amount: 500000,
+    accountId: 'acc-card',
+    toAccountId: 'acc-save',
+    categoryId: '',
+    payee: '',
+    notes: '',
+    obligationId: '',
+    ...stamp
+  }
+];
 const testState = {
   accounts: testAccounts,
   categories: testCategories,
   obligations: testObligations,
-  assets: testAssets
+  assets: testAssets,
+  transactions: testTransactions
 };
 
 let txSeq = 0;
@@ -607,8 +636,149 @@ check(
   'деньги: схема инструмента ограничивает четырьмя действиями'
 );
 check(
-  moneyTool.BUDGET_ACTIONS_TOOL.function.parameters.properties.actions.items.properties.type.enum.length === 4,
-  'деньги: в схеме ровно четыре типа действий'
+  moneyTool.BUDGET_ACTIONS_TOOL.function.parameters.properties.actions.items.properties.type.enum.includes(
+    'transaction.delete'
+  ) &&
+    moneyTool.BUDGET_ACTIONS_TOOL.function.parameters.properties.actions.items.properties.type.enum.includes(
+      'asset.update'
+    ) &&
+    moneyTool.BUDGET_ACTIONS_TOOL.function.parameters.properties.actions.items.properties.type.enum.length === 14,
+  'деньги: в схеме все четырнадцать типов действий'
+);
+check(
+  moneyTool.BUDGET_ACTIONS_TOOL.function.parameters.properties.actions.items.properties.kind !== undefined &&
+    moneyTool.BUDGET_ACTIONS_TOOL.function.parameters.properties.actions.items.properties.archived !== undefined &&
+    moneyTool.BUDGET_ACTIONS_TOOL.function.parameters.properties.actions.items.properties.frequency !== undefined,
+  'деньги: схема описывает поля справочников'
+);
+
+/* ---------- правка и удаление операций ---------- */
+
+const fixed = applyMoney([
+  { type: 'transaction.update', id: 'tx-food', amount: 350, payee: 'Магнит' }
+]);
+const fixedRow = fixed.changes.transactions.put[0];
+check(fixedRow.amount === 35000 && fixedRow.payee === 'Магнит', 'деньги: правка меняет сумму и получателя');
+check(fixedRow.date === '2026-11-20' && fixedRow.categoryId === 'exp:food', 'деньги: правка сохраняет дату и категорию');
+check(
+  fixed.undo.transactions.put[0]?.amount === 120000,
+  'деньги: откат правки возвращает прежнюю операцию'
+);
+check(
+  describeBudgetActions([{ type: 'transaction.update', id: 'tx-food', amount: 350 }], testState, '2026-11-28')[0]
+    .includes('Пятёрочка'),
+  'деньги: подпись правки называет операцию из контекста'
+);
+check(applyMoney([{ type: 'transaction.update', id: 'tx-nope', amount: 10 }]).skipped.length === 1, 'деньги: правка неизвестной операции — пропуск');
+check(
+  applyMoney([{ type: 'transaction.update', id: 'tx-save', toAccountId: 'acc-card' }]).skipped.length === 1,
+  'деньги: перевод сам в себя при правке отбрасывается'
+);
+
+const removed = applyMoney([{ type: 'transaction.delete', id: 'tx-food' }]);
+check(removed.changes.transactions.remove[0] === 'tx-food', 'деньги: удаление помечает операцию');
+check(
+  removed.undo.transactions.restore[0] === 'tx-food' && removed.undo.transactions.put[0]?.payee === 'Пятёрочка',
+  'деньги: откат удаления снимает надгробие и возвращает строку'
+);
+check(
+  describeBudgetActions([{ type: 'transaction.delete', id: 'tx-food' }], testState, '2026-11-28')[0].includes('Пятёрочка'),
+  'деньги: подпись удаления называет операцию'
+);
+
+/* ---------- справочники через помощника ---------- */
+
+const newAccount = applyMoney([{ type: 'account.create', title: 'Наличные', kind: 'cash', balance: 1200 }]);
+const accountRow = newAccount.changes.accounts.put[0];
+check(
+  accountRow.title === 'Наличные' && accountRow.kind === 'cash' && accountRow.openingBalance === 120000,
+  'деньги: новый счёт с остатком в копейках'
+);
+check(newAccount.undo.accounts.remove[0] === accountRow.id, 'деньги: откат удаляет созданный счёт');
+
+const archivedAccount = applyMoney([{ type: 'account.update', id: 'acc-save', archived: true }]);
+check(
+  archivedAccount.changes.accounts.put[0].archived === true && archivedAccount.undo.accounts.put[0].archived === false,
+  'деньги: счёт уходит в архив и возвращается откатом'
+);
+check(
+  describeBudgetActions([{ type: 'account.update', id: 'acc-save', archived: true }], testState, '2026-11-28')[0].includes(
+    'Архивировать'
+  ),
+  'деньги: подпись архивации счёта'
+);
+check(normalizeBudgetAction({ type: 'account.update', id: 'acc-save' }) === null, 'деньги: пустая правка счёта отбрасывается');
+
+const newCategory = applyMoney([{ type: 'category.create', title: 'Такси', group: 'wants' }]);
+const categoryRow = newCategory.changes.categories.put[0];
+check(
+  categoryRow.title === 'Такси' && categoryRow.kind === 'expense' && categoryRow.group === 'wants',
+  'деньги: новая категория расхода'
+);
+check(newCategory.undo.categories.remove[0] === categoryRow.id, 'деньги: откат удаляет созданную категорию');
+
+const editedCategory = applyMoney([{ type: 'category.update', id: 'exp:food', title: 'Еда', essential: false }]);
+check(
+  editedCategory.changes.categories.put[0].title === 'Еда' &&
+    editedCategory.changes.categories.put[0].essential === false,
+  'деньги: правка категории меняет название и обязательность'
+);
+check(
+  editedCategory.undo.categories.put[0]?.title === 'Продукты',
+  'деньги: откат правки категории возвращает прежнее название'
+);
+
+const newObligation = applyMoney([
+  { type: 'obligation.create', title: 'Интернет', amount: 900, dueDay: 12, accountId: 'acc-card', categoryId: 'exp:food' }
+]);
+const obligationRow = newObligation.changes.obligations.put[0];
+check(
+  obligationRow.title === 'Интернет' &&
+    obligationRow.amount === 90000 &&
+    obligationRow.dueDay === 12 &&
+    obligationRow.accountId === 'acc-card',
+  'деньги: новый платёж с суммой, днём и счётом'
+);
+check(newObligation.undo.obligations.remove[0] === obligationRow.id, 'деньги: откат удаляет созданный платёж');
+check(
+  applyMoney([{ type: 'obligation.create', title: 'Год', frequency: 'yearly', amount: 100 }]).skipped.length === 1,
+  'деньги: годовому платежу нужна дата'
+);
+
+const archivedObligation = applyMoney([{ type: 'obligation.update', id: 'obl-rent', active: false }]);
+check(
+  archivedObligation.changes.obligations.put[0].active === false &&
+    archivedObligation.undo.obligations.put[0]?.active === true,
+  'деньги: платёж уходит в архив и возвращается откатом'
+);
+check(
+  describeBudgetActions([{ type: 'obligation.update', id: 'obl-rent', active: false }], testState, '2026-11-28')[0].includes(
+    'Убрать платёж'
+  ),
+  'деньги: подпись архивации платежа'
+);
+
+const editedAsset = applyMoney([{ type: 'asset.update', id: 'ast-debt', value: 7500, ratePercent: 12 }]);
+check(
+  editedAsset.changes.assets.put[0].value === 750000 && editedAsset.changes.assets.put[0].ratePercent === 12,
+  'деньги: правка долга меняет остаток и ставку'
+);
+check(editedAsset.undo.assets.put[0]?.value === 10000000, 'деньги: откат правки долга возвращает остаток');
+
+const newAsset = applyMoney([{ type: 'asset.create', title: 'Ноутбук', kind: 'asset', value: 70000, assetClass: 'tech' }]);
+const assetRow = newAsset.changes.assets.put[0];
+check(
+  assetRow.title === 'Ноутбук' && assetRow.value === 7000000 && assetRow.assetClass === 'tech',
+  'деньги: новый актив с классом и стоимостью'
+);
+check(newAsset.undo.assets.remove[0] === assetRow.id, 'деньги: откат удаляет созданный актив');
+check(
+  describeBudgetActions(
+    [{ type: 'account.create', title: 'Наличные', kind: 'cash', balance: 1200 }],
+    testState,
+    '2026-11-28'
+  )[0].includes('Наличные'),
+  'деньги: подпись нового счёта'
 );
 
 /* ---------- бюджет в промпте помощника ---------- */
@@ -618,19 +788,34 @@ const promptBudget = promptBuilder.buildBudgetPrompt(
     accounts: testAccounts,
     categories: testCategories,
     obligations: testObligations,
-    transactions: [{ date: '2026-11-20', type: 'expense', amount: 100000, accountId: 'acc-card' }]
+    assets: testAssets,
+    transactions: testTransactions
   },
   { today: '2026-11-28' }
 );
 check(promptBudget.accounts.length === 2, 'промпт: архивные счета скрыты');
 check(promptBudget.accounts[0].id === 'acc-save', 'промпт: счета по убыванию остатка');
 check(
-  promptBudget.accounts.find((item) => item.id === 'acc-card').balance === 900000,
+  promptBudget.accounts.find((item) => item.id === 'acc-card').balance === 380000,
   'промпт: остаток счёта считается по операциям'
 );
 check(
   promptBudget.obligations.length === 1 && promptBudget.obligations[0].date === '2026-12-05',
   'промпт: только активные платежи в окне'
+);
+check(
+  promptBudget.assets.length === 1 &&
+    promptBudget.assets[0].id === 'ast-debt' &&
+    promptBudget.assets[0].kind === 'liability' &&
+    promptBudget.assets[0].value === 10000000,
+  'промпт: активы и долги с id и остатком'
+);
+check(
+  promptBudget.transactions.length === 2 &&
+    promptBudget.transactions[0].id === 'tx-save' &&
+    promptBudget.transactions[0].title === 'перевод' &&
+    promptBudget.transactions[1].title === 'Пятёрочка',
+  'промпт: последние операции с id и подписью'
 );
 
 const plannerNow = new Date('2026-11-28T10:00:00');
@@ -639,6 +824,10 @@ const budgetSystem = promptBuilder.plannerAssistantSystem({ ...calendarCtx, budg
 check(budgetSystem.includes('budget_actions'), 'промпт: денежный инструмент назван');
 check(budgetSystem.includes('id: acc-card') && budgetSystem.includes('id: exp:food'), 'промпт: id счетов и категорий');
 check(budgetSystem.includes('id: obl-rent'), 'промпт: id платежа для оплаты');
+check(budgetSystem.includes('id: ast-debt'), 'промпт: id актива для правки');
+check(budgetSystem.includes('id: tx-food') && budgetSystem.includes('id: tx-save'), 'промпт: id последних операций');
+check(budgetSystem.includes('transaction.update') && budgetSystem.includes('transaction.delete'), 'промпт: правка и удаление операции');
+check(budgetSystem.includes('account.create/account.update'), 'промпт: справочники словами');
 check(budgetSystem.includes('Не больше 4 денежных действий'), 'промпт: лимит денежных действий');
 check(budgetSystem.includes('Суммы не выдумывай'), 'промпт: запрет придумывать суммы');
 check(

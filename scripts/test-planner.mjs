@@ -237,7 +237,15 @@ try {
 } catch {
   threwNoEvents = true;
 }
-check(threwNoEvents, 'импорт: файл без state.events отвергается');
+check(!threwNoEvents, 'импорт: копия без календаря принимается');
+
+let threwNoSection = false;
+try {
+  backup.parseAssistantBackup({ app: 'planer', state: { rev: 3, activeHobby: 'dj' } });
+} catch {
+  threwNoSection = true;
+}
+check(threwNoSection, 'импорт: файл без событий, дел и проектов отвергается');
 
 let threwNotObject = false;
 try {
@@ -246,6 +254,95 @@ try {
   threwNotObject = true;
 }
 check(threwNotObject, 'импорт: не-объект отвергается с ошибкой');
+
+/* ---------- импорт дел, проектов и карточек ---------- */
+
+const planned = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    app: 'planer',
+    state: {
+      tasks: [
+        { id: 't1', title: 'Полить цветы', deadline: '2026-12-01', done: true, hobby: 'дом' },
+        { id: 't2', title: 'Без срока', deadline: null },
+        { id: 't3', title: '   ' },
+        { id: 't4', title: 'Купить лампу', deadline: '2026-12-05' }
+      ],
+      projects: [
+        {
+          id: 'p1',
+          title: 'Ремонт',
+          column: 'progress',
+          subtasks: [
+            {
+              id: 's1',
+              title: 'Стены',
+              column: 'done',
+              deadline: '2026-11-20',
+              subtasks: [{ id: 's2', title: 'Шпаклёвка', column: 'progress' }]
+            },
+            { id: 's3', title: 'Плитка', column: 'planned' }
+          ]
+        },
+        { id: 'p2', title: 'Отпуск', column: 'idea', subtasks: [] },
+        { id: 'p3', title: 'Старое', column: 'done' },
+        { id: 'p4', title: '  ', column: 'idea' }
+      ],
+      kanbanCards: [
+        { id: 'k1', title: 'Зеркало дела', column: 'planned', taskId: 't4' },
+        { id: 'k2', title: 'Идея для блога', column: 'idea' }
+      ]
+    }
+  }),
+  { today: '2026-11-28' }
+);
+
+check(planned.tasks.length === 2, 'план: дело без срока не переносится');
+check(planned.skipped.tasksWithoutDate === 1, 'план: дело без срока посчитано пропущенным');
+check(
+  planned.tasks[0].onceDate === '2026-12-01' && planned.tasks[0].doneDate === '2026-12-01',
+  'план: срок становится датой, «сделано» отмечается на сроке'
+);
+check(planned.tasks[0].notes === 'Увлечение: дом', 'план: увлечение уходит в заметки');
+check(planned.tasks[0].key === '2026-12-01|полить цветы', 'план: у дела есть ключ дедупликации');
+check(planned.invalid === 2, 'план: мусор в делах и проектах посчитан');
+
+const remodel = planned.projects.find((project) => project.title === 'Ремонт');
+check(Boolean(remodel) && remodel.status === 'active', 'план: «в работе» — активный проект');
+check(
+  planned.projects.find((project) => project.title === 'Отпуск')?.status === 'paused',
+  'план: идея становится проектом на паузе'
+);
+check(
+  planned.projects.find((project) => project.title === 'Старое')?.status === 'done',
+  'план: колонка «готово» — завершённый проект'
+);
+check(remodel.cards.length === 3, 'план: вложенные подзадачи разворачиваются в карточки');
+check(
+  remodel.cards.map((card) => card.column).join(',') === 'done,doing,todo',
+  'план: колонки подзадач переносятся по порядку'
+);
+check(
+  remodel.cards[0].dueDate === '2026-11-20' && remodel.cards[1].notes === 'Внутри «Стены»',
+  'план: срок подзадачи сохраняется, вложенность остаётся в заметке'
+);
+
+check(planned.skipped.mirroredCards === 1, 'план: карточка-зеркало дела пропускается');
+const service = planned.projects.find((project) => project.title === backup.FREE_CARDS_PROJECT);
+check(Boolean(service) && service.cards.length === 1, 'план: свободные карточки идут в служебный проект');
+check(service.cards[0].column === 'todo', 'план: «идея» и «план» схлопываются в «Надо»');
+
+const deep = [];
+let branch = deep;
+for (let depth = 0; depth < 8; depth += 1) {
+  const next = { title: `Уровень ${depth}`, column: 'idea', subtasks: [] };
+  branch.push(next);
+  branch = next.subtasks;
+}
+const deepPlan = backup.planAssistantImport(
+  backup.parseAssistantBackup({ state: { projects: [{ title: 'Глубокий', subtasks: deep }] } })
+);
+check(deepPlan.projects[0].cards.length === backup.SUBTASK_MAX_DEPTH, 'план: глубина подзадач ограничена');
+check(deepPlan.invalid === 1, 'план: обрезанная ветка считается мусором');
 
 /* ---------- инструмент модели ---------- */
 

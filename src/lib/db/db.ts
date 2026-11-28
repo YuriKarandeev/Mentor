@@ -1036,6 +1036,77 @@ export async function applyPlannerChanges(changes: {
 
 /* ------------------------------------------------------------------ проекты */
 
+export interface ProjectChanges {
+  put: Project[];
+  remove: string[];
+  /** id, у которых нужно снять надгробие (отмена удаления). */
+  restore?: string[];
+}
+
+export interface ProjectCardChanges {
+  put: ProjectCard[];
+  remove: string[];
+  restore?: string[];
+}
+
+/**
+ * Пачка изменений проектов и карточек от помощника или кнопки «Отменить»:
+ * пишется одной транзакцией, а удаление оставляет надгробия — так же, как
+ * у событий и дел. Все строки помечаются `dirty`, чтобы облако не вернуло
+ * отменённую правку обратно.
+ */
+export async function applyProjectChanges(changes: {
+  projects?: ProjectChanges;
+  cards?: ProjectCardChanges;
+}): Promise<void> {
+  const ts = now();
+  const projects = changes.projects;
+  const cards = changes.cards;
+  await db.transaction('rw', [db.projects, db.projectCards, db.tombstones], async () => {
+    if (projects && projects.put.length > 0) {
+      await db.projects.bulkPut(
+        projects.put.map((row) =>
+          toPlainValue({
+            ...row,
+            status: normalizeProjectStatus(row.status),
+            updatedAt: Math.max(row.updatedAt, ts),
+            dirty: 1
+          })
+        )
+      );
+    }
+    if (projects && projects.remove.length > 0) {
+      await db.projects.bulkDelete(projects.remove);
+      await db.tombstones.bulkPut(projects.remove.map((id) => tombstoneOf('project', id, ts)));
+    }
+    if (projects?.restore && projects.restore.length > 0) {
+      await db.tombstones.bulkDelete(projects.restore.map((id) => `project:${id}`));
+    }
+    if (cards && cards.put.length > 0) {
+      // Колонка и порядок приходят из ответа модели — нормализуем при записи.
+      await db.projectCards.bulkPut(
+        cards.put.map((row) =>
+          toPlainValue({
+            ...row,
+            column: normalizeColumn(row.column),
+            order: normalizeOrder(row.order),
+            updatedAt: Math.max(row.updatedAt, ts),
+            dirty: 1
+          })
+        )
+      );
+    }
+    if (cards && cards.remove.length > 0) {
+      await db.projectCards.bulkDelete(cards.remove);
+      await db.tombstones.bulkPut(cards.remove.map((id) => tombstoneOf('projectCard', id, ts)));
+    }
+    if (cards?.restore && cards.restore.length > 0) {
+      await db.tombstones.bulkDelete(cards.restore.map((id) => `projectCard:${id}`));
+    }
+  });
+  notifyLocalChange();
+}
+
 export interface ProjectInput {
   id?: string;
   title: string;
@@ -1251,58 +1322,141 @@ export interface AssetChanges {
   restore?: string[];
 }
 
+export interface AccountChanges {
+  put: MoneyAccount[];
+  remove: string[];
+  restore?: string[];
+}
+
+export interface CategoryChanges {
+  put: BudgetCategory[];
+  remove: string[];
+  restore?: string[];
+}
+
+export interface ObligationChanges {
+  put: BudgetObligation[];
+  remove: string[];
+  restore?: string[];
+}
+
 /**
- * Пачка денежных изменений от помощника или кнопки «Отменить»: операции и
- * активы пишутся одной транзакцией. Остатки счетов не хранятся, поэтому
- * операция сама меняет баланс, а пассив (долг) правится записью в `assets`.
+ * Пачка денежных изменений от помощника или кнопки «Отменить»: операции,
+ * активы, счета, категории и платежи пишутся одной транзакцией. Остатки
+ * счетов не хранятся, поэтому операция сама меняет баланс, а пассив (долг)
+ * правится записью в `assets`. Справочники не удаляются — только архивируются.
  */
 export async function applyBudgetChanges(changes: {
   transactions?: TransactionChanges;
   assets?: AssetChanges;
+  accounts?: AccountChanges;
+  categories?: CategoryChanges;
+  obligations?: ObligationChanges;
 }): Promise<void> {
   const ts = now();
-  const transactions = changes.transactions;
-  const assets = changes.assets;
-  await db.transaction('rw', [db.transactions, db.assets, db.tombstones], async () => {
-    if (transactions && transactions.put.length > 0) {
-      await db.transactions.bulkPut(
-        transactions.put.map((row) =>
-          toPlainValue({
-            ...row,
-            updatedAt: Math.max(row.updatedAt, ts),
-            dirty: 1
-          })
-        )
-      );
+  const { transactions, assets, accounts, categories, obligations } = changes;
+  await db.transaction(
+    'rw',
+    [db.transactions, db.assets, db.accounts, db.categories, db.obligations, db.tombstones],
+    async () => {
+      if (transactions && transactions.put.length > 0) {
+        await db.transactions.bulkPut(
+          transactions.put.map((row) =>
+            toPlainValue({
+              ...row,
+              updatedAt: Math.max(row.updatedAt, ts),
+              dirty: 1
+            })
+          )
+        );
+      }
+      if (transactions && transactions.remove.length > 0) {
+        await db.transactions.bulkDelete(transactions.remove);
+        await db.tombstones.bulkPut(
+          transactions.remove.map((id) => tombstoneOf('transaction', id, ts))
+        );
+      }
+      if (transactions?.restore && transactions.restore.length > 0) {
+        await db.tombstones.bulkDelete(transactions.restore.map((id) => `transaction:${id}`));
+      }
+      if (assets && assets.put.length > 0) {
+        await db.assets.bulkPut(
+          assets.put.map((row) =>
+            toPlainValue({
+              ...row,
+              updatedAt: Math.max(row.updatedAt, ts),
+              dirty: 1
+            })
+          )
+        );
+      }
+      if (assets && assets.remove.length > 0) {
+        await db.assets.bulkDelete(assets.remove);
+        await db.tombstones.bulkPut(assets.remove.map((id) => tombstoneOf('asset', id, ts)));
+      }
+      if (assets?.restore && assets.restore.length > 0) {
+        await db.tombstones.bulkDelete(assets.restore.map((id) => `asset:${id}`));
+      }
+      if (accounts && accounts.put.length > 0) {
+        await db.accounts.bulkPut(
+          accounts.put.map((row) =>
+            toPlainValue({
+              ...row,
+              updatedAt: Math.max(row.updatedAt, ts),
+              dirty: 1
+            })
+          )
+        );
+      }
+      if (accounts && accounts.remove.length > 0) {
+        await db.accounts.bulkDelete(accounts.remove);
+        await db.tombstones.bulkPut(accounts.remove.map((id) => tombstoneOf('account', id, ts)));
+      }
+      if (accounts?.restore && accounts.restore.length > 0) {
+        await db.tombstones.bulkDelete(accounts.restore.map((id) => `account:${id}`));
+      }
+      if (categories && categories.put.length > 0) {
+        await db.categories.bulkPut(
+          categories.put.map((row) =>
+            toPlainValue({
+              ...row,
+              updatedAt: Math.max(row.updatedAt, ts),
+              dirty: 1
+            })
+          )
+        );
+      }
+      if (categories && categories.remove.length > 0) {
+        await db.categories.bulkDelete(categories.remove);
+        await db.tombstones.bulkPut(
+          categories.remove.map((id) => tombstoneOf('category', id, ts))
+        );
+      }
+      if (categories?.restore && categories.restore.length > 0) {
+        await db.tombstones.bulkDelete(categories.restore.map((id) => `category:${id}`));
+      }
+      if (obligations && obligations.put.length > 0) {
+        await db.obligations.bulkPut(
+          obligations.put.map((row) =>
+            toPlainValue({
+              ...row,
+              updatedAt: Math.max(row.updatedAt, ts),
+              dirty: 1
+            })
+          )
+        );
+      }
+      if (obligations && obligations.remove.length > 0) {
+        await db.obligations.bulkDelete(obligations.remove);
+        await db.tombstones.bulkPut(
+          obligations.remove.map((id) => tombstoneOf('obligation', id, ts))
+        );
+      }
+      if (obligations?.restore && obligations.restore.length > 0) {
+        await db.tombstones.bulkDelete(obligations.restore.map((id) => `obligation:${id}`));
+      }
     }
-    if (transactions && transactions.remove.length > 0) {
-      await db.transactions.bulkDelete(transactions.remove);
-      await db.tombstones.bulkPut(
-        transactions.remove.map((id) => tombstoneOf('transaction', id, ts))
-      );
-    }
-    if (transactions?.restore && transactions.restore.length > 0) {
-      await db.tombstones.bulkDelete(transactions.restore.map((id) => `transaction:${id}`));
-    }
-    if (assets && assets.put.length > 0) {
-      await db.assets.bulkPut(
-        assets.put.map((row) =>
-          toPlainValue({
-            ...row,
-            updatedAt: Math.max(row.updatedAt, ts),
-            dirty: 1
-          })
-        )
-      );
-    }
-    if (assets && assets.remove.length > 0) {
-      await db.assets.bulkDelete(assets.remove);
-      await db.tombstones.bulkPut(assets.remove.map((id) => tombstoneOf('asset', id, ts)));
-    }
-    if (assets?.restore && assets.restore.length > 0) {
-      await db.tombstones.bulkDelete(assets.restore.map((id) => `asset:${id}`));
-    }
-  });
+  );
   notifyLocalChange();
 }
 

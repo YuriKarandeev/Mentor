@@ -14,7 +14,7 @@ export const BUDGET_ACTIONS_TOOL = {
   function: {
     name: 'budget_actions',
     description:
-      'Записать расход, доход или перевод по бюджету, оплатить регулярный платёж. Вызывай на каждый ответ помощника; если пользователь не просит ничего записать, оставляй actions пустым.',
+      'Записать, поправить или удалить операцию по бюджету, оплатить регулярный платёж, а также завести или изменить счёт, категорию, платёж и актив. Вызывай на каждый ответ помощника; если пользователь не просит менять деньги, оставляй actions пустым.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -38,15 +38,25 @@ export const BUDGET_ACTIONS_TOOL = {
                   'transaction.expense',
                   'transaction.income',
                   'transaction.transfer',
-                  'obligation.pay'
+                  'transaction.update',
+                  'transaction.delete',
+                  'obligation.pay',
+                  'obligation.create',
+                  'obligation.update',
+                  'account.create',
+                  'account.update',
+                  'category.create',
+                  'category.update',
+                  'asset.create',
+                  'asset.update'
                 ],
                 description:
-                  'Что сделать: расход, доход, перевод между счетами (transaction.*) или оплата регулярного платежа (obligation.pay).'
+                  'Что сделать: операция (transaction.*), регулярный платёж (obligation.*), счёт (account.*), категория (category.*) или актив/долг (asset.*).'
               },
               amount: {
                 type: 'number',
                 description:
-                  'Сумма в рублях, как назвал пользователь: «потратил 500» — это 500, а не 50000. Для obligation.pay необязательна: по умолчанию берётся сумма платежа.'
+                  'Сумма в рублях, как назвал пользователь: «потратил 500» — это 500, а не 50000. Для obligation.pay и transaction.update необязательна: по умолчанию берётся прежняя сумма.'
               },
               date: {
                 type: 'string',
@@ -56,11 +66,12 @@ export const BUDGET_ACTIONS_TOOL = {
               accountId: {
                 type: 'string',
                 description:
-                  'id счёта из списка в контексте. Для obligation.pay можно не указывать — возьмётся счёт платежа.'
+                  'id счёта из списка в контексте. Для obligation.pay/obligation.update можно не указывать — возьмётся счёт платежа.'
               },
               toAccountId: {
                 type: 'string',
-                description: 'id счёта-получателя, только для transaction.transfer.'
+                description:
+                  'id счёта-получателя: только для transaction.transfer и перевода при transaction.update.'
               },
               categoryId: {
                 type: 'string',
@@ -77,7 +88,90 @@ export const BUDGET_ACTIONS_TOOL = {
               },
               id: {
                 type: 'string',
-                description: 'id существующего платежа — только для obligation.pay.'
+                description:
+                  'id существующей записи — для transaction.update/delete, obligation.pay/update, account.update, category.update, asset.update.'
+              },
+              title: {
+                type: 'string',
+                description: 'Название нового счёта, категории, платежа или актива.'
+              },
+              balance: {
+                type: 'number',
+                description: 'Сколько денег уже на новом счёте, в рублях (только account.create).'
+              },
+              kind: {
+                type: 'string',
+                enum: [
+                  'cash',
+                  'card',
+                  'bank',
+                  'savings',
+                  'invest',
+                  'income',
+                  'expense',
+                  'bill',
+                  'subscription',
+                  'loan',
+                  'debt',
+                  'asset',
+                  'liability'
+                ],
+                description:
+                  'Вид записи: счёт (cash, card, bank, savings, invest), категория (income, expense), платёж (bill, subscription, loan, debt) или актив (asset, liability).'
+              },
+              group: {
+                type: 'string',
+                enum: ['needs', 'wants', 'savings'],
+                description: 'Группа категории: needs — нужды, wants — желания, savings — накопления.'
+              },
+              essential: {
+                type: 'boolean',
+                description: 'Обязательная трата — только для категории расходов.'
+              },
+              archived: {
+                type: 'boolean',
+                description: 'true — убрать счёт или категорию в архив, false — вернуть из архива.'
+              },
+              frequency: {
+                type: 'string',
+                enum: ['monthly', 'yearly', 'once'],
+                description: 'Как часто платить: monthly, yearly или once.'
+              },
+              dueDay: {
+                type: 'number',
+                description: 'День месяца для ежемесячного платежа, 1–31.'
+              },
+              dueDate: {
+                type: 'string',
+                description:
+                  'Дата платежа ГГГГ-ММ-ДД: обязательна для yearly и once, у monthly можно не указывать.'
+              },
+              active: {
+                type: 'boolean',
+                description:
+                  'false — убрать платёж в архив, true — вернуть в работу (obligation.update).'
+              },
+              remind: {
+                type: 'boolean',
+                description: 'false — не напоминать об этом платеже.'
+              },
+              assetId: {
+                type: 'string',
+                description:
+                  'id актива из контекста: платёж уменьшает остаток этого долга (obligation.create/update).'
+              },
+              value: {
+                type: 'number',
+                description: 'Стоимость актива или остаток долга в рублях (asset.create/update).'
+              },
+              ratePercent: {
+                type: 'number',
+                description: 'Ставка по долгу в процентах годовых, 0 — без ставки.'
+              },
+              assetClass: {
+                type: 'string',
+                description:
+                  'Класс актива (estate, transport, tech, invest, other) или долга (mortgage, credit, card, loan, other).'
               }
             }
           }

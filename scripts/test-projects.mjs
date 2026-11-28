@@ -1,7 +1,8 @@
 /**
  * Проверки проектов и канбана: колонки, порядок карточек, перемещение,
- * прогресс, подписи и обмен с облаком
- * (src/lib/utils/projects.ts, src/lib/sync/model.ts).
+ * прогресс, подписи, обмен с облаком, а также действия помощника с проектами
+ * и карточками (src/lib/api/project-actions.ts, src/lib/api/project-tools.ts,
+ * src/lib/api/prompts.ts).
  *
  * Чистые функции: без браузера, Dexie, сети и ключа API.
  * Запуск: npm run test:projects
@@ -159,6 +160,230 @@ check(orphan.projectId === '', 'карточка без проекта не по
 
 check(model.collectionForTombstone('project') === 'projects', 'надгробие проекта указывает на коллекцию projects');
 check(model.collectionForTombstone('projectCard') === 'projectCards', 'надгробие карточки указывает на projectCards');
+
+/* ---------- действия помощника с проектами ---------- */
+
+const projectActionsApi = await load('src/lib/api/project-actions.ts');
+const projectToolsApi = await load('src/lib/api/project-tools.ts');
+const promptsApi = await load('src/lib/api/prompts.ts');
+
+const { applyProjectActions, describeProjectActions, normalizeProjectAction } = projectActionsApi;
+
+const meta = { goal: '', notes: '', dueDate: '', createdAt: 1, updatedAt: 1, dirty: 0 };
+const boardState = {
+  projects: [
+    { ...meta, id: 'proj-remont', title: 'Ремонт', status: 'active' },
+    { ...meta, id: 'proj-study', title: 'Учёба', status: 'paused' }
+  ],
+  cards: [
+    { ...meta, id: 'card-paint', projectId: 'proj-remont', title: 'Купить краску', column: 'todo', order: 0 },
+    { ...meta, id: 'card-tile', projectId: 'proj-remont', title: 'Выбрать плитку', column: 'todo', order: 1 },
+    { ...meta, id: 'card-plumber', projectId: 'proj-remont', title: 'Вызвать сантехника', column: 'doing', order: 0 },
+    { ...meta, id: 'card-textbook', projectId: 'proj-study', title: 'Купить учебник', column: 'done', order: 0 }
+  ]
+};
+
+let boardSeq = 0;
+const runProjects = (actions) =>
+  applyProjectActions(actions, boardState, {
+    now: 500,
+    newId: () => `made-${++boardSeq}`
+  });
+
+check(normalizeProjectAction({ type: 'project.create' }) === null, 'действия: проект без названия отбрасывается');
+check(
+  normalizeProjectAction({ type: 'project.create', title: 'Кухня', status: 'в работе' }).status === 'active',
+  'действия: неизвестный статус становится активным'
+);
+check(
+  normalizeProjectAction({ type: 'card.create', title: 'Плитка' }) === null,
+  'действия: карточка без проекта отбрасывается'
+);
+check(
+  normalizeProjectAction({ type: 'card.create', projectId: 'proj-remont', title: 'Плитка', column: 'later' }).column === 'todo',
+  'действия: незнакомая колонка карточки становится «Надо»'
+);
+check(
+  normalizeProjectAction({ type: 'card.move', id: 'card-paint', column: 'когда-нибудь' }) === null,
+  'действия: card.move без известной колонки отбрасывается'
+);
+check(normalizeProjectAction({ type: 'card.done', id: 'card-paint' }).done === true, 'действия: card.done без флага отмечает выполненной');
+check(normalizeProjectAction({ type: 'card.delete' }) === null, 'действия: удаление без id отбрасывается');
+check(normalizeProjectAction({ type: 'project.update', id: 'proj-remont' }) === null, 'действия: пустая правка проекта отбрасывается');
+check(
+  normalizeProjectAction({ type: 'project.update', id: 'proj-remont', dueDate: '' }).dueDate === '',
+  'действия: пустой срок снимает дату'
+);
+check(
+  normalizeProjectAction({ type: 'project.update', id: 'proj-remont', dueDate: '2026-02-30' }) === null,
+  'действия: несуществующий срок — отказ'
+);
+check(normalizeProjectAction({ type: 'project.archive', id: 'proj-remont' }) === null, 'действия: неизвестный тип отбрасывается');
+
+const createdProject = runProjects([
+  { type: 'project.create', title: 'Дача', goal: 'Теплица', dueDate: '2027-05-01' }
+]);
+const createdProjectRow = createdProject.changes.projects.put[0];
+check(
+  createdProject.applied.length === 1 && createdProjectRow.title === 'Дача' && createdProjectRow.goal === 'Теплица',
+  'действия: созданный проект получает название и цель'
+);
+check(
+  createdProjectRow.dueDate === '2027-05-01' && createdProjectRow.dirty === 1,
+  'действия: срок проекта сохранён, строка помечена dirty'
+);
+check(createdProject.undo.projects.remove[0] === createdProjectRow.id, 'действия: откат удаляет созданный проект');
+
+const createdCard = runProjects([
+  { type: 'card.create', projectId: 'proj-remont', title: 'Заказать дверь', column: 'doing' }
+]);
+const createdCardRow = createdCard.changes.cards.put[0];
+check(
+  createdCard.applied.length === 1 && createdCardRow.column === 'doing' && createdCardRow.order === 1,
+  'действия: новая карточка встаёт в конец выбранной колонки'
+);
+check(createdCardRow.projectId === 'proj-remont' && createdCardRow.dirty === 1, 'действия: карточка привязана к проекту');
+check(
+  runProjects([{ type: 'card.create', projectId: 'proj-nope', title: 'Карточка' }]).skipped.length === 1,
+  'действия: карточка в неизвестный проект — пропуск с причиной'
+);
+check(
+  runProjects([{ type: 'card.create', projectId: 'proj-nope', title: 'Карточка' }]).changes.cards.put.length === 0,
+  'действия: в неизвестный проект карточка не создаётся'
+);
+
+const moved = runProjects([{ type: 'card.move', id: 'card-paint', column: 'doing' }]);
+const movedRow = moved.changes.cards.put.find((card) => card.id === 'card-paint');
+check(
+  moved.applied[0].column === 'doing' && movedRow.column === 'doing' && movedRow.order === 1,
+  'действия: card.move переносит карточку в конец колонки'
+);
+check(moved.changes.cards.put.length === 1, 'действия: перенос не переписывает карточки, которые уже на месте');
+
+const finished = runProjects([{ type: 'card.done', id: 'card-paint' }]);
+check(
+  finished.changes.cards.put.find((card) => card.id === 'card-paint').column === 'done',
+  'действия: card.done отправляет карточку в «Готово»'
+);
+check(
+  finished.undo.cards.put.some((card) => card.id === 'card-paint' && card.column === 'todo'),
+  'действия: откат возвращает карточку в исходную колонку'
+);
+
+const backToWork = runProjects([{ type: 'card.done', id: 'card-textbook', done: false }]);
+check(
+  backToWork.changes.cards.put.find((card) => card.id === 'card-textbook').column === 'doing',
+  'действия: снятая отметка возвращает карточку в работу'
+);
+check(
+  runProjects([{ type: 'card.done', id: 'card-paint', done: false }]).skipped.length === 1,
+  'действия: у карточки не из «Готово» снимать отметку нечего'
+);
+
+const renamed = runProjects([
+  { type: 'card.update', id: 'card-tile', title: 'Выбрать плитку в ванную', dueDate: '2026-12-10' }
+]);
+const renamedRow = renamed.changes.cards.put.find((card) => card.id === 'card-tile');
+check(
+  renamedRow.title === 'Выбрать плитку в ванную' && renamedRow.dueDate === '2026-12-10',
+  'действия: card.update меняет название и срок'
+);
+check(
+  renamed.undo.cards.put.find((card) => card.id === 'card-tile').title === 'Выбрать плитку',
+  'действия: откат возвращает прежнее название'
+);
+
+const patched = runProjects([{ type: 'project.update', id: 'proj-study', status: 'active', notes: 'Сессия' }]);
+const patchedRow = patched.changes.projects.put.find((row) => row.id === 'proj-study');
+check(
+  patchedRow.status === 'active' && patchedRow.notes === 'Сессия' && patchedRow.title === 'Учёба',
+  'действия: project.update меняет только переданные поля'
+);
+check(
+  patched.undo.projects.put.find((row) => row.id === 'proj-study').status === 'paused',
+  'действия: откат возвращает прежний статус проекта'
+);
+check(
+  runProjects([{ type: 'project.update', id: 'proj-nope', status: 'paused' }]).skipped.length === 1,
+  'действия: неизвестный проект — пропуск с причиной'
+);
+
+const removed = runProjects([{ type: 'card.delete', id: 'card-plumber' }]);
+check(
+  removed.changes.cards.remove[0] === 'card-plumber' && removed.applied[0].kind === 'delete',
+  'действия: card.delete убирает карточку'
+);
+check(
+  removed.undo.cards.put.some((card) => card.id === 'card-plumber') &&
+    removed.undo.cards.restore.includes('card-plumber'),
+  'действия: откат удаления возвращает карточку и снимает надгробие'
+);
+check(runProjects([{ type: 'card.delete', id: 'card-nope' }]).skipped.length === 1, 'действия: неизвестная карточка — пропуск');
+
+const tooMany = runProjects(
+  Array.from({ length: 6 }, (_, index) => ({ type: 'card.create', projectId: 'proj-remont', title: `Дело ${index}` }))
+);
+check(tooMany.applied.length === 4 && tooMany.skipped.length === 1, 'действия: не больше четырёх действий с проектами');
+
+/* ---------- подписи, инструмент и промпт ---------- */
+
+const createLabel = describeProjectActions(
+  [{ type: 'project.create', title: 'Дача', dueDate: '2027-05-01' }],
+  boardState
+)[0];
+check(createLabel.includes('Дача') && createLabel.includes('01.05.2027'), 'действия: подпись создания проекта называет срок');
+
+const cardLabel = describeProjectActions(
+  [{ type: 'card.create', projectId: 'proj-remont', title: 'Заказать дверь', column: 'doing' }],
+  boardState
+)[0];
+check(
+  cardLabel.includes('Заказать дверь') && cardLabel.includes('В работе') && cardLabel.includes('Ремонт'),
+  'действия: подпись карточки называет колонку и проект'
+);
+check(
+  describeProjectActions([{ type: 'card.move', id: 'card-paint', column: 'done' }], boardState)[0].includes('Готово'),
+  'действия: подпись переноса называет колонку'
+);
+check(
+  describeProjectActions([{ type: 'card.done', id: 'card-textbook', done: false }], boardState)[0].includes('в работу'),
+  'действия: подпись снятой отметки читается по-русски'
+);
+
+const projectTool = projectToolsApi.PROJECT_ACTIONS_TOOL.function;
+check(projectTool.name === 'project_actions', 'действия: имя инструмента стабильно');
+check(projectTool.parameters.properties.actions.maxItems === 4, 'действия: схема ограничивает четырьмя действиями');
+check(projectTool.parameters.properties.actions.items.properties.type.enum.length === 7, 'действия: в схеме семь типов');
+
+const promptBoards = promptsApi.buildProjectsPrompt({ projects: boardState.projects, cards: boardState.cards });
+check(
+  promptBoards.items.length === 2 && promptBoards.items[0].id === 'proj-remont',
+  'промпт: активный проект выше проекта на паузе'
+);
+check(
+  promptBoards.items[0].cards.map((item) => `${item.column}:${item.title}`).join() ===
+    'todo:Купить краску,todo:Выбрать плитку,doing:Вызвать сантехника',
+  'промпт: карточки идут по колонкам, как на доске'
+);
+check(promptBoards.items[1].cards.length === 1 && promptBoards.items[1].cards[0].id === 'card-textbook', 'промпт: карточки не смешиваются между проектами');
+
+const shortBoards = promptsApi.buildProjectsPrompt(
+  { projects: boardState.projects, cards: boardState.cards },
+  { maxProjects: 1, maxCards: 2 }
+);
+check(shortBoards.hiddenProjects === 1, 'промпт: лишние проекты скрываются с подписью');
+check(shortBoards.items[0].hiddenCards > 0, 'промпт: лишние карточки скрываются с подписью');
+
+const calendarCtx = promptsApi.buildPlannerContext([], new Date('2026-11-28T10:00:00'));
+const boardsSystem = promptsApi.plannerAssistantSystem({ ...calendarCtx, projects: promptBoards });
+check(boardsSystem.includes('project_actions'), 'промпт: инструмент проектов назван');
+check(boardsSystem.includes('id: proj-remont') && boardsSystem.includes('id: card-paint'), 'промпт: id проектов и карточек');
+check(boardsSystem.includes('Не больше 4 действий с проектами'), 'промпт: лимит действий с проектами');
+check(boardsSystem.includes('«В работе»') && boardsSystem.includes('«Готово»'), 'промпт: названия колонок объяснены');
+check(
+  !promptsApi.plannerAssistantSystem(calendarCtx).includes('project_actions'),
+  'промпт: без доски проектов не обещаем'
+);
 
 if (failures.length > 0) {
   console.error(`\nПровалено проверок: ${failures.length} из ${total}`);

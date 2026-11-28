@@ -26,6 +26,7 @@ import {
 } from './tools';
 import { PLANNER_ACTIONS_TOOL, parsePlannerArgs } from './planner-tools';
 import { BUDGET_ACTIONS_TOOL } from './budget-tools';
+import { PROJECT_ACTIONS_TOOL } from './project-tools';
 import type { AppSettings, Effort, Plan, PlanItem, PlanModule, Profile, Topic } from '../db/db';
 import type { ApiMessage, Usage } from './types';
 import { requestVariants, type RequestBody } from './request-variants';
@@ -269,6 +270,8 @@ export interface PlannerTurnResult {
   actions: unknown[];
   /** Сырые денежные действия — их разбирает `applyBudgetActions`. */
   moneyActions: unknown[];
+  /** Сырые действия с проектами и карточками — их разбирает `applyProjectActions`. */
+  projectActions: unknown[];
   /** Модель ответила текстом без вызова инструмента. */
   plain: boolean;
   /** Ошибка разбора аргументов: показываем, но ответ не теряем. */
@@ -288,38 +291,46 @@ export function plannerMessages(
  * аргументами инструмента, а частично полученный `event.create` или
  * `transaction.expense` дал бы запись с обрезанным названием или суммой.
  *
- * Инструментов два — `planner_actions` для календаря и `budget_actions` для
- * денег: модель может вызвать оба в одном ответе, поэтому разбираем каждый
- * вызов отдельно, а общий текст берём из первого непустого.
+ * Инструментов три — `planner_actions` для календаря и дел, `budget_actions`
+ * для денег и `project_actions` для канбан-досок: модель может вызвать
+ * несколько в одном ответе, поэтому разбираем каждый вызов отдельно, а общий
+ * текст берём из первого непустого.
  */
 export async function plannerTurn(opts: PlannerTurnOptions): Promise<PlannerTurnResult> {
   const body: Record<string, unknown> = {
     model: opts.settings.model,
     messages: plannerMessages(opts.context, opts.history),
     ...thinkingBlock(opts.settings),
-    tools: mergeTools(opts.settings, [PLANNER_ACTIONS_TOOL, BUDGET_ACTIONS_TOOL]),
+    tools: mergeTools(opts.settings, [
+      PLANNER_ACTIONS_TOOL,
+      BUDGET_ACTIONS_TOOL,
+      PROJECT_ACTIONS_TOOL
+    ]),
     max_tokens: 2048
   };
 
   const res = await withFallback(body, (variant) => chatOnce(connFrom(opts.settings), variant, opts.signal));
   const plannerCall = res.toolCalls.find((t) => t.function?.name === 'planner_actions');
   const moneyCall = res.toolCalls.find((t) => t.function?.name === 'budget_actions');
+  const projectCall = res.toolCalls.find((t) => t.function?.name === 'project_actions');
 
-  if (!plannerCall && !moneyCall) {
+  if (!plannerCall && !moneyCall && !projectCall) {
     const reply = res.content.trim();
     if (!reply) throw new ApiError(0, 'Модель ничего не ответила. Повторите запрос.');
-    return { reply, actions: [], moneyActions: [], plain: true, usage: res.usage };
+    return { reply, actions: [], moneyActions: [], projectActions: [], plain: true, usage: res.usage };
   }
 
   const plannerParsed = plannerCall ? parsePlannerArgs(plannerCall.function.arguments) : null;
   const moneyParsed = moneyCall ? parsePlannerArgs(moneyCall.function.arguments) : null;
-  const errors = [plannerParsed, moneyParsed]
+  const projectParsed = projectCall ? parsePlannerArgs(projectCall.function.arguments) : null;
+  const errors = [plannerParsed, moneyParsed, projectParsed]
     .map((parsed) => (parsed && !parsed.ok ? parsed.error : ''))
     .filter(Boolean);
 
   const reply =
     (plannerParsed?.ok ? plannerParsed.value.reply : '') ||
     (moneyParsed?.ok ? moneyParsed.value.reply : '') ||
+    (projectParsed?.ok ? projectParsed.value.reply : '') ||
     res.content.trim();
 
   if (!reply) {
@@ -327,6 +338,7 @@ export async function plannerTurn(opts: PlannerTurnOptions): Promise<PlannerTurn
       reply: 'Не удалось разобрать действия — попробуйте переформулировать.',
       actions: [],
       moneyActions: [],
+      projectActions: [],
       plain: true,
       error: errors.join('; ') || undefined,
       usage: res.usage
@@ -337,6 +349,7 @@ export async function plannerTurn(opts: PlannerTurnOptions): Promise<PlannerTurn
     reply,
     actions: plannerParsed?.ok ? plannerParsed.value.actions : [],
     moneyActions: moneyParsed?.ok ? moneyParsed.value.actions : [],
+    projectActions: projectParsed?.ok ? projectParsed.value.actions : [],
     plain: false,
     error: errors.length > 0 ? errors.join('; ') : undefined,
     usage: res.usage

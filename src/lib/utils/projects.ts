@@ -27,6 +27,8 @@ export const PROJECT_MAX_TITLE = 120;
 export const PROJECT_MAX_NOTES = 1000;
 export const CARD_MAX_TITLE = 160;
 export const CARD_MAX_NOTES = 600;
+/** Сколько действий с проектами и карточками модель делает за один ответ. */
+export const PROJECT_MAX_ACTIONS = 4;
 
 /** Подписи статуса проекта. */
 export const PROJECT_STATUS_LABELS = {

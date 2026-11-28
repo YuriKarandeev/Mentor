@@ -538,8 +538,9 @@
   }
 
   /**
-   * Импорт календаря из «Ассистента»: принимает файл копии (`{ app, state }`)
-   * или «голое» состояние из localStorage. Повторный импорт не задваивает события.
+   * Импорт из «Ассистента»: события, дела, проекты и карточки канбана. Принимает
+   * файл копии (`{ app, state }`) или «голое» состояние из localStorage старого
+   * приложения. Повторный импорт не задваивает записи.
    */
   async function importAssistant(e: Event): Promise<void> {
     const input = e.currentTarget as HTMLInputElement;
@@ -550,11 +551,18 @@
     assistantMessage = '';
     try {
       const result = await importAssistantFileText(await file.text());
-      const parts = [`Добавлено событий: ${result.created}`];
+      const created = result.events + result.tasks + result.projects + result.cards;
+      const parts = [
+        `События: ${result.events}`,
+        `дела: ${result.tasks}`,
+        `проекты: ${result.projects}`,
+        `карточки: ${result.cards}`
+      ];
       if (result.duplicates > 0) parts.push(`уже были: ${result.duplicates}`);
-      if (result.invalid > 0) parts.push(`пропущено без даты или названия: ${result.invalid}`);
+      const skipped = result.skipped + result.invalid;
+      if (skipped > 0) parts.push(`пропущено: ${skipped}`);
       assistantMessage = parts.join(' · ');
-      toasts.success(result.created > 0 ? 'Календарь «Ассистента» импортирован' : 'Новых событий нет');
+      toasts.success(created > 0 ? 'Данные «Ассистента» импортированы' : 'Новых записей нет');
     } catch (err) {
       assistantFailed = true;
       assistantMessage = errorText(err);
@@ -1040,9 +1048,10 @@
   <section class="card col">
     <h2>Переезд из «Ассистента»</h2>
     <p class="mute tiny">
-      В «Ассистенте» откройте «Данные» → «Экспорт в JSON» и загрузите файл сюда: события календаря
-      переедут в этот календарь. Повторная загрузка того же файла ничего не задвоит, а записи без
-      настоящей даты будут пропущены.
+      В «Ассистенте» откройте «Данные» → «Экспорт в JSON» и загрузите файл сюда: переедут события
+      календаря, дела со сроком, проекты с подзадачами-карточками и свободные карточки канбана.
+      Повторная загрузка того же файла ничего не задвоит; дела без срока и карточки-зеркала дел
+      будут пропущены.
     </p>
     <div class="row wrap">
       <label class="btn btn-sm" style="margin: 0">
