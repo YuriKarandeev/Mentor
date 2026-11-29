@@ -240,7 +240,7 @@
   let assistantWorks = $state(true);
   let assistantPrograms = $state(true);
   let assistantChat = $state(true);
-  let assistantHealth = $state(false);
+  let assistantHealth = $state(true);
   let assistantNoDate = $state(true);
 
   const loadEngine = () => import('../sync/engine');
@@ -251,7 +251,7 @@
       works: assistantWorks ? 'notes' : 'skip',
       programs: assistantPrograms ? 'projects' : 'skip',
       messages: assistantChat ? 'archive' : 'skip',
-      health: assistantHealth ? 'archive' : 'skip'
+      health: assistantHealth ? 'module' : 'skip'
     };
   }
 
@@ -459,7 +459,7 @@
 
   async function exportData(): Promise<void> {
     const payload = {
-      version: 6,
+      version: 7,
       exportedAt: new Date().toISOString(),
       topics: await db.topics.toArray(),
       plans: await db.plans.toArray(),
@@ -477,6 +477,8 @@
       obligations: await db.obligations.toArray(),
       assets: await db.assets.toArray(),
       snapshots: await db.snapshots.toArray(),
+      healthDays: await db.healthDays.toArray(),
+      healthMeds: await db.healthMeds.toArray(),
       kv: await db.kv.toArray(),
       tombstones: await db.tombstones.toArray()
     };
@@ -526,6 +528,8 @@
           db.obligations,
           db.assets,
           db.snapshots,
+          db.healthDays,
+          db.healthMeds,
           db.kv,
           db.tombstones
         ],
@@ -556,6 +560,12 @@
           if (Array.isArray(json.snapshots)) {
             await db.snapshots.bulkPut(normalizeRows(json.snapshots));
           }
+          if (Array.isArray(json.healthDays)) {
+            await db.healthDays.bulkPut(normalizeRows(json.healthDays));
+          }
+          if (Array.isArray(json.healthMeds)) {
+            await db.healthMeds.bulkPut(normalizeRows(json.healthMeds));
+          }
           if (Array.isArray(json.kv)) {
             const rows = (json.kv as Array<Record<string, unknown>>).map((row) =>
               row.key === 'profile' ? { ...row, dirty: 1 } : row
@@ -583,6 +593,8 @@
       result.projects +
       result.cards +
       result.notes +
+      result.healthDays +
+      result.healthMeds +
       result.programs;
     const parts = [
       `события: ${result.events}`,
@@ -591,6 +603,8 @@
       `карточки: ${result.cards}`
     ];
     if (result.notes > 0) parts.push(`заметки: ${result.notes}`);
+    if (result.healthDays > 0) parts.push(`здоровье: ${result.healthDays} дн.`);
+    if (result.healthMeds > 0) parts.push(`лекарства: ${result.healthMeds}`);
     if (result.programs > 0) parts.push(`программы: ${result.programs}`);
     if (result.backlog > 0) parts.push(`без срока: ${result.backlog}`);
     if (result.duplicates > 0) parts.push(`уже были: ${result.duplicates}`);
@@ -650,7 +664,14 @@
       assistantPreview = null;
       assistantRaw = '';
       const created =
-        result.events + result.tasks + result.projects + result.cards + result.notes + result.programs;
+        result.events +
+        result.tasks +
+        result.projects +
+        result.cards +
+        result.notes +
+        result.healthDays +
+        result.healthMeds +
+        result.programs;
       toasts.success(created > 0 ? 'Данные «Ассистента» импортированы' : 'Новых записей нет');
     } catch (err) {
       assistantFailed = true;
@@ -1145,9 +1166,9 @@
     <p class="mute tiny">
       В «Ассистенте» откройте «Данные» → «Экспорт в JSON» и проверьте файл здесь: сначала покажем
       отчёт, запись начнётся только по кнопке «Импортировать». Переедут события календаря, дела,
-      проекты с подзадачами-карточками и свободные карточки канбана. Дела без срока попадут в проект
-      «{NO_DATE_PROJECT}». Повторная загрузка того же файла ничего не задвоит: у записей
-      детерминированные id, а надгробия старого приложения не воскрешают удалённое.
+      проекты с подзадачами-карточками, свободные карточки канбана и здоровье по дням. Дела без срока
+      попадут в проект «{NO_DATE_PROJECT}». Повторная загрузка того же файла ничего не задвоит:
+      у записей детерминированные id, а надгробия старого приложения не воскрешают удалённое.
     </p>
     <div class="col" style="gap: 6px; margin: 2px 0 4px">
       <label class="switch">
@@ -1164,7 +1185,7 @@
       </label>
       <label class="switch">
         <input type="checkbox" bind:checked={assistantHealth} onchange={resetAssistantPreview} />
-        <span>Здоровье и лекарства — архивной заметкой (по умолчанию выключено)</span>
+        <span>Здоровье и лекарства — в раздел «Здоровье»</span>
       </label>
       <label class="switch">
         <input type="checkbox" bind:checked={assistantNoDate} onchange={resetAssistantPreview} />

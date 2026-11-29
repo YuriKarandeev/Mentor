@@ -60,6 +60,17 @@ import {
   type CardColumn,
   type CardOrderPatch
 } from '../utils/projects';
+import {
+  HEALTH_MED_NAME_MAX,
+  compareHealthMeds,
+  normalizeHealthDose,
+  normalizeHealthMarks,
+  normalizeHealthSlot,
+  normalizeHealthState,
+  type HealthMarks,
+  type HealthSlot,
+  type HealthState
+} from '../utils/health';
 
 export type Level = 'новичок' | 'средний' | 'продвинутый';
 export type ItemKind = 'theory' | 'practice' | 'check';
@@ -88,7 +99,9 @@ export type SyncEntity =
   | 'budget'
   | 'obligation'
   | 'asset'
-  | 'snapshot';
+  | 'snapshot'
+  | 'healthDay'
+  | 'healthMed';
 
 /** Надгробие: удаление, которое ещё нужно протолкнуть в облако. */
 export interface Tombstone {
@@ -309,6 +322,36 @@ export interface BudgetSnapshot extends SnapshotData {
   dirty: DirtyFlag;
 }
 
+/**
+ * День здоровья: одна запись на дату (`id` = `date`). Отметки приёма
+ * хранятся по слотам, а не по лекарствам: справочник можно менять,
+ * не теряя историю. `state` — пустая строка, если состояние не отмечено.
+ */
+export interface HealthDay {
+  /** Дата «ГГГГ-ММ-ДД»; она же первичный ключ. */
+  id: string;
+  date: string;
+  state: HealthState | '';
+  /** Одна отметка на слот: утро, день, вечер, перед сном. */
+  marks: HealthMarks;
+  createdAt: number;
+  updatedAt: number;
+  dirty: DirtyFlag;
+}
+
+/** Препарат из справочника: активные показываются в слотах дня. */
+export interface HealthMed {
+  id: string;
+  name: string;
+  /** Доза в миллиграммах; 0 — не указана. */
+  doseMg: number;
+  slot: HealthSlot;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+  dirty: DirtyFlag;
+}
+
 /** Сжатая память наставника по теме (раньше лежала в kv как memory:<id>). */
 export interface MemoryRow {
   topicId: string;
@@ -352,7 +395,7 @@ export interface KvRow {
 export const DEFAULT_PROFILE: Profile = { goals: [], interests: [], updatedAt: 0 };
 
 /** Версия схемы; растёт вместе с миграциями в StudyDB. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 function backfillV2(row: { createdAt?: number; updatedAt?: number; dirty?: DirtyFlag }, stamp: number): void {
   row.updatedAt = row.updatedAt ?? row.createdAt ?? stamp;
@@ -407,6 +450,8 @@ class StudyDB extends Dexie {
   obligations!: Table<BudgetObligation, string>;
   assets!: Table<BudgetAsset, string>;
   snapshots!: Table<BudgetSnapshot, string>;
+  healthDays!: Table<HealthDay, string>;
+  healthMeds!: Table<HealthMed, string>;
   kv!: Table<KvRow, string>;
   tombstones!: Table<Tombstone, string>;
 
@@ -459,6 +504,14 @@ class StudyDB extends Dexie {
     this.version(6).stores({
       projects: 'id, status, updatedAt, dirty',
       projectCards: 'id, projectId, column, updatedAt, dirty'
+    });
+
+    // v7: здоровье. Две новые таблицы, старые данные не трогаем.
+    // `id` дня — сама дата, поэтому вторая колонка `date` нужна только
+    // для единообразия выборок и облачных документов.
+    this.version(7).stores({
+      healthDays: 'id, date, updatedAt, dirty',
+      healthMeds: 'id, slot, updatedAt, dirty'
     });
   }
 }
@@ -532,6 +585,8 @@ export async function countPending(): Promise<number> {
     db.obligations.where('dirty').equals(1).count(),
     db.assets.where('dirty').equals(1).count(),
     db.snapshots.where('dirty').equals(1).count(),
+    db.healthDays.where('dirty').equals(1).count(),
+    db.healthMeds.where('dirty').equals(1).count(),
     db.kv.where('dirty').equals(1).count(),
     db.tombstones.where('dirty').equals(1).count()
   ]);
@@ -1307,6 +1362,165 @@ async function applyCardPatches(patches: CardOrderPatch[]): Promise<void> {
   notifyLocalChange();
 }
 
+/* ------------------------------------------------------------------ здоровье */
+
+export interface HealthDayPatch {
+  state?: HealthState | '' | string;
+  marks?: unknown;
+}
+
+/** День по локальной дате «ГГГГ-ММ-ДД». */
+export async function getHealthDay(dateIso: string): Promise<HealthDay | undefined> {
+  const date = validDate(dateIso);
+  return date ? db.healthDays.get(date) : undefined;
+}
+
+/** Все дни здоровья, свежие сверху — так удобнее показывать историю. */
+export async function allHealthDays(): Promise<HealthDay[]> {
+  const rows = await db.healthDays.toArray();
+  return rows.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/**
+ * Сохранение дня: один документ на дату. Пустая строка состояния допустима
+ * (отметили только приёмы), а `marks` нормализуются до четырёх слотов.
+ * Надгробие снимается: пользователь явно вернул день после удаления.
+ */
+export async function saveHealthDay(
+  dateIso: string,
+  patch: HealthDayPatch
+): Promise<HealthDay> {
+  const date = validDate(dateIso);
+  if (!date) throw new Error('У дня здоровья должна быть корректная дата');
+  const existing = await db.healthDays.get(date);
+  const state =
+    patch.state === undefined
+      ? normalizeHealthState(existing?.state)
+      : normalizeHealthState(patch.state);
+  const marks =
+    patch.marks === undefined
+      ? normalizeHealthMarks(existing?.marks)
+      : normalizeHealthMarks(patch.marks);
+  const ts = now();
+  const row: HealthDay = {
+    id: date,
+    date,
+    state,
+    marks,
+    createdAt: existing?.createdAt ?? ts,
+    updatedAt: ts,
+    dirty: 1
+  };
+  await db.transaction('rw', [db.healthDays, db.tombstones], async () => {
+    await db.healthDays.put(toPlainValue(row));
+    await db.tombstones.delete(`healthDay:${date}`);
+  });
+  notifyLocalChange();
+  return row;
+}
+
+/** Переключение одного слота: остальные отметки и состояние сохраняются. */
+export async function toggleHealthSlot(
+  dateIso: string,
+  slot: HealthSlot,
+  taken?: boolean
+): Promise<HealthDay> {
+  const existing = await getHealthDay(dateIso);
+  const marks = normalizeHealthMarks(existing?.marks);
+  const next = taken ?? !marks[slot];
+  marks[slot] = next;
+  return saveHealthDay(dateIso, {
+    state: existing?.state ?? '',
+    marks
+  });
+}
+
+/**
+ * Удаление дня. Надгробие не даёт облаку вернуть запись обратно; если день
+ * создан заново через `saveHealthDay`, надгробие снимается.
+ */
+export async function removeHealthDay(dateIso: string): Promise<void> {
+  const date = validDate(dateIso);
+  if (!date) return;
+  const ts = now();
+  await db.transaction('rw', [db.healthDays, db.tombstones], async () => {
+    const existing = await db.healthDays.get(date);
+    await db.healthDays.delete(date);
+    if (existing) await db.tombstones.put(tombstoneOf('healthDay', date, ts));
+  });
+  notifyLocalChange();
+}
+
+export interface HealthMedInput {
+  id?: string;
+  name: string;
+  doseMg?: number | string;
+  slot?: string;
+  active?: boolean;
+}
+
+/** Название обязательно; доза и слот приводятся к безопасному виду. */
+function normalizeHealthMedFields(
+  input: HealthMedInput
+): Pick<HealthMed, 'name' | 'doseMg' | 'slot' | 'active'> {
+  const name = text(input.name, HEALTH_MED_NAME_MAX);
+  if (!name) throw new Error('У лекарства должно быть название');
+  return {
+    name,
+    doseMg: normalizeHealthDose(input.doseMg),
+    slot: normalizeHealthSlot(input.slot),
+    active: input.active !== false
+  };
+}
+
+/** Справочник: активные первыми, затем по слоту и названию. */
+export async function allHealthMeds(): Promise<HealthMed[]> {
+  const rows = await db.healthMeds.toArray();
+  return rows.sort(compareHealthMeds);
+}
+
+export async function addHealthMed(input: HealthMedInput): Promise<HealthMed> {
+  const ts = now();
+  const row: HealthMed = {
+    id: input.id ?? uid('med'),
+    ...normalizeHealthMedFields(input),
+    createdAt: ts,
+    updatedAt: ts,
+    dirty: 1
+  };
+  await db.healthMeds.add(toPlainValue(row));
+  notifyLocalChange();
+  return row;
+}
+
+export async function updateHealthMed(
+  id: string,
+  patch: Partial<HealthMedInput>
+): Promise<HealthMed | undefined> {
+  const existing = await db.healthMeds.get(id);
+  if (!existing) return undefined;
+  const merged = normalizeHealthMedFields({
+    name: patch.name ?? existing.name,
+    doseMg: patch.doseMg ?? existing.doseMg,
+    slot: patch.slot ?? existing.slot,
+    active: patch.active ?? existing.active
+  });
+  const row: HealthMed = { ...existing, ...merged, updatedAt: now(), dirty: 1 };
+  await db.healthMeds.put(toPlainValue(row));
+  notifyLocalChange();
+  return row;
+}
+
+export async function removeHealthMed(id: string): Promise<void> {
+  const ts = now();
+  await db.transaction('rw', [db.healthMeds, db.tombstones], async () => {
+    const existing = await db.healthMeds.get(id);
+    await db.healthMeds.delete(id);
+    if (existing) await db.tombstones.put(tombstoneOf('healthMed', id, ts));
+  });
+  notifyLocalChange();
+}
+
 /* -------------------------------------------------------------------- бюджет */
 
 export interface TransactionChanges {
@@ -2000,6 +2214,8 @@ export async function wipeAll(): Promise<void> {
       db.obligations,
       db.assets,
       db.snapshots,
+      db.healthDays,
+      db.healthMeds,
       db.kv,
       db.tombstones
     ],
@@ -2020,6 +2236,8 @@ export async function wipeAll(): Promise<void> {
       const obligationIds = (await db.obligations.toCollection().primaryKeys()) as string[];
       const assetIds = (await db.assets.toCollection().primaryKeys()) as string[];
       const snapshotIds = (await db.snapshots.toCollection().primaryKeys()) as string[];
+      const healthDayIds = (await db.healthDays.toCollection().primaryKeys()) as string[];
+      const healthMedIds = (await db.healthMeds.toCollection().primaryKeys()) as string[];
       const hasProfile = Boolean(await db.kv.get('profile'));
 
       const rows: Tombstone[] = [
@@ -2038,7 +2256,9 @@ export async function wipeAll(): Promise<void> {
         ...budgetIds.map((id) => tombstoneOf('budget', id, ts)),
         ...obligationIds.map((id) => tombstoneOf('obligation', id, ts)),
         ...assetIds.map((id) => tombstoneOf('asset', id, ts)),
-        ...snapshotIds.map((id) => tombstoneOf('snapshot', id, ts))
+        ...snapshotIds.map((id) => tombstoneOf('snapshot', id, ts)),
+        ...healthDayIds.map((id) => tombstoneOf('healthDay', id, ts)),
+        ...healthMedIds.map((id) => tombstoneOf('healthMed', id, ts))
       ];
       if (hasProfile) rows.push(tombstoneOf('profile', 'main', ts));
       if (rows.length > 0) await db.tombstones.bulkPut(rows);
@@ -2059,6 +2279,8 @@ export async function wipeAll(): Promise<void> {
       await db.obligations.clear();
       await db.assets.clear();
       await db.snapshots.clear();
+      await db.healthDays.clear();
+      await db.healthMeds.clear();
 
       // Служебные ключи синхронизации (курсоры, авто-режим) сохраняем:
       // иначе следующий pull с нуля вернёт удалённое из облака.

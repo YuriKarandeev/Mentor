@@ -15,6 +15,7 @@
     "test:conn": "node scripts/test-conn.mjs",
     "test:plan": "node scripts/test-plan-note.mjs",
     "test:planner": "node scripts/test-planner.mjs",
+    "test:health": "node scripts/test-health.mjs",
     "report:assistant": "node scripts/report-assistant-backup.mjs",
     "test:tasks": "node scripts/test-tasks.mjs",
     "test:projects": "node scripts/test-projects.mjs",

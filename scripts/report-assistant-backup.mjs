@@ -8,6 +8,7 @@
  * Запуск:
  *   npm run report:assistant -- "C:\path\to\assistant-export.json"
  *   npm run report:assistant -- "C:\path\to\assistant-export.json" --json
+ *   npm run report:assistant -- "C:\path\to\assistant-export.json" --health
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -15,6 +16,8 @@ import { pathToFileURL } from 'node:url';
 
 const file = process.argv[2];
 const asJson = process.argv.includes('--json');
+/** Показать вариант с переносом здоровья в раздел «Здоровье». */
+const withHealth = process.argv.includes('--health');
 if (!file) {
   console.error('Укажите путь к JSON-копии «Ассистента».');
   console.error('Пример: npm run report:assistant -- "C:\\backup\\assistant.json"');
@@ -27,7 +30,7 @@ try {
   const raw = await readFile(path.resolve(file), 'utf8');
   const backup = await load('src/lib/utils/assistant-backup.ts');
   const parsed = backup.parseAssistantBackup(JSON.parse(raw));
-  const plan = backup.planAssistantImport(parsed);
+  const plan = backup.planAssistantImport(parsed, withHealth ? { health: 'module' } : {});
   const cards = plan.projects.reduce((sum, project) => sum + project.cards.length, 0);
   const noteCount = (kind) => plan.notes.filter((note) => note.kind === kind).length;
   const report = {
@@ -56,6 +59,8 @@ try {
       programs: plan.programs.length,
       cards,
       notes: plan.notes.length,
+      healthDays: plan.healthDays.length,
+      healthMeds: plan.healthMeds.length,
       workNotes: noteCount('work'),
       chatNotes: noteCount('chat'),
       healthNotes: noteCount('health'),
@@ -65,6 +70,7 @@ try {
     },
     unsupported: parsed.unsupported,
     tombstones: parsed.tombstones,
+    healthIncluded: withHealth,
     warnings: plan.warnings
   };
 
@@ -110,7 +116,11 @@ try {
     console.log(`  архивные заметки: ${report.planned.notes}`);
     console.log(`    работы: ${report.planned.workNotes}`);
     console.log(`    чат: ${report.planned.chatNotes}`);
-    console.log(`    здоровье: ${report.planned.healthNotes}`);
+    console.log(`  здоровье в раздел: ${report.planned.healthDays} дн.`);
+    console.log(`  лекарства в справочник: ${report.planned.healthMeds}`);
+    console.log(
+      `  здоровье включено: ${report.healthIncluded ? 'да (--health)' : 'нет (добавьте --health)'}`
+    );
     console.log(`  карточки-зеркала пропущены: ${report.planned.mirroredCards}`);
     console.log(`  зеркала без дела сохранены: ${report.planned.orphanMirrors}`);
     if (report.warnings.length > 0) {

@@ -142,7 +142,7 @@ check(chunks.length === 3 && chunks[2].length === 100, 'чанкование р�
 check(model.chunk([], 10).length === 0, 'пустой список не даёт батчей');
 
 check(
-  model.SYNCED_COLLECTIONS.length === 16 &&
+  model.SYNCED_COLLECTIONS.length === 18 &&
     [
       'topics',
       'plans',
@@ -159,10 +159,12 @@ check(
       'budgets',
       'obligations',
       'assets',
-      'snapshots'
+      'snapshots',
+      'healthDays',
+      'healthMeds'
     ].every((name) => model.SYNCED_COLLECTIONS.includes(name)) &&
     !model.SYNCED_COLLECTIONS.includes('kv'),
-  'в облако уходят данные, проекты и бюджет, но не таблица настроек kv'
+  'в облако уходят данные, проекты, бюджет и здоровье, но не таблица настроек kv'
 );
 
 check(
@@ -479,6 +481,97 @@ check(
     model.collectionForTombstone('transaction') === 'transactions' &&
     model.collectionForTombstone('snapshot') === 'snapshots',
   'надгробия бюджета указывают на свои коллекции'
+);
+
+/* --- здоровье --- */
+
+const healthDayRow = {
+  id: '2026-11-27',
+  date: '2026-11-27',
+  state: 'ok',
+  marks: { morning: true, day: false, evening: true, night: false },
+  createdAt: 1000,
+  updatedAt: 2200,
+  dirty: 1
+};
+const remoteHealthDay = model.toRemoteHealthDay(healthDayRow);
+check(
+  !('dirty' in remoteHealthDay) &&
+    remoteHealthDay.date === '2026-11-27' &&
+    remoteHealthDay.state === 'ok',
+  'день здоровья уходит в облако без dirty'
+);
+check(remoteHealthDay.marks.morning === true && remoteHealthDay.marks.day === false, 'отметки слотов сохраняются');
+const restoredHealthDay = model.fromRemoteHealthDay('2026-11-27', {
+  ...remoteHealthDay,
+  srvUpdatedAt: {}
+});
+check(
+  restoredHealthDay.id === '2026-11-27' &&
+    restoredHealthDay.dirty === 0 &&
+    restoredHealthDay.marks.evening === true,
+  'день здоровья возвращается из облака с отметками'
+);
+const brokenHealthDay = model.fromRemoteHealthDay('2026-02-30', {
+  date: '2026-02-30',
+  updatedAt: 10
+});
+check(brokenHealthDay.date === '', 'день здоровья с 30 февраля движок не сохранит');
+const legacyHealthDay = model.fromRemoteHealthDay('2026-11-28', {
+  state: 'нет',
+  meds: { morning: true, day: 'да', night: true },
+  updatedAt: 10
+});
+check(
+  legacyHealthDay.state === '' &&
+    legacyHealthDay.marks.morning === true &&
+    legacyHealthDay.marks.day === false &&
+    legacyHealthDay.marks.night === true,
+  'старое поле meds и битое состояние нормализуются'
+);
+
+const healthMedRow = {
+  id: 'legacy-assistant-med-1',
+  name: 'Магний',
+  doseMg: 200,
+  slot: 'evening',
+  active: true,
+  createdAt: 1000,
+  updatedAt: 2300,
+  dirty: 1
+};
+const remoteHealthMed = model.toRemoteHealthMed(healthMedRow);
+check(
+  !('dirty' in remoteHealthMed) &&
+    remoteHealthMed.name === 'Магний' &&
+    remoteHealthMed.slot === 'evening',
+  'лекарство уходит в облако без dirty'
+);
+const restoredHealthMed = model.fromRemoteHealthMed('legacy-assistant-med-1', {
+  ...remoteHealthMed,
+  srvUpdatedAt: {}
+});
+check(
+  restoredHealthMed.id === 'legacy-assistant-med-1' &&
+    restoredHealthMed.doseMg === 200 &&
+    restoredHealthMed.dirty === 0,
+  'лекарство возвращается из облака'
+);
+const brokenMed = model.fromRemoteHealthMed('med-2', {
+  name: '   ',
+  doseMg: 5000,
+  slot: 'после обеда',
+  active: false,
+  updatedAt: 10
+});
+check(
+  brokenMed.name === '' && brokenMed.doseMg === 1000 && brokenMed.slot === 'morning' && !brokenMed.active,
+  'битое лекарство нормализуется: пустое имя отбросит движок, доза и слот ограничены'
+);
+check(
+  model.collectionForTombstone('healthDay') === 'healthDays' &&
+    model.collectionForTombstone('healthMed') === 'healthMeds',
+  'надгробия здоровья указывают на свои коллекции'
 );
 
 if (failures.length > 0) {

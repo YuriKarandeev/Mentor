@@ -59,6 +59,9 @@ jobs:
       - name: Planner tests
         run: npm run test:planner
 
+      - name: Health tests
+        run: npm run test:health
+
       - name: Task tests
         run: npm run test:tasks
 

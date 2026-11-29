@@ -559,6 +559,54 @@ check(
     healthNotes[0].md.includes('✓'),
   'план: здоровье и лекарства сохраняются одной таблицей'
 );
+const healthModule = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    app: 'planer',
+    state: {
+      health: {
+        '2026-10-01': {
+          state: 'ok',
+          meds: { morning: true, day: false, evening: true, night: false }
+        },
+        '2026-10-02': { state: 'down', medMorning: true, medEvening: false }
+      },
+      meds: [
+        { id: 'med1', name: 'Аспирин', doseMg: 100, slot: 'morning', active: true },
+        { id: 'med2', name: 'Магний', doseMg: '200', slot: 'evening', active: false }
+      ]
+    }
+  }),
+  { health: 'module' }
+);
+check(
+  healthModule.healthDays.length === 2 &&
+    healthModule.healthDays[0].date === '2026-10-01' &&
+    healthModule.healthDays[0].state === 'ok' &&
+    healthModule.healthDays[0].meds.evening === true &&
+    healthModule.healthDays[1].meds.morning === true,
+  'план: здоровье становится днями раздела, старые флаги читаются'
+);
+check(
+  healthModule.healthMeds.length === 2 &&
+    healthModule.healthMeds[0].legacyId.startsWith('legacy-') &&
+    healthModule.notes.filter((note) => note.kind === 'health').length === 0,
+  'план: лекарства получают legacy-id и не дублируются архивной заметкой'
+);
+const healthModuleAgain = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    app: 'planer',
+    state: {
+      health: { '2026-10-01': { state: 'ok' } },
+      meds: [{ id: 'med1', name: 'Аспирин', slot: 'morning' }]
+    }
+  }),
+  { health: 'module' }
+);
+check(
+  healthModuleAgain.healthMeds[0].legacyId === healthModule.healthMeds[0].legacyId,
+  'план: legacy-id лекарства одинаковы при повторном импорте'
+);
+
 check(
   extras.skipped.tombstones === 3 &&
     extras.invalid === 2 &&

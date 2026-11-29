@@ -45,6 +45,8 @@ import {
   fromRemoteBudget,
   fromRemoteCategory,
   fromRemoteEvent,
+  fromRemoteHealthDay,
+  fromRemoteHealthMed,
   fromRemoteObligation,
   fromRemoteProject,
   fromRemoteProjectCard,
@@ -58,6 +60,8 @@ import {
   toRemoteBudget,
   toRemoteCategory,
   toRemoteEvent,
+  toRemoteHealthDay,
+  toRemoteHealthMed,
   toRemoteMemory,
   toRemoteMessage,
   toRemoteNote,
@@ -545,6 +549,24 @@ async function applyRemote(
       await db.snapshots.put(row);
       return true;
     }
+    case 'healthDays': {
+      const row = fromRemoteHealthDay(id, data);
+      // Без даты день некуда поставить; id документа и есть дата.
+      if (!row.date) return false;
+      const local = await db.healthDays.get(row.id);
+      if (!shouldApply(local, { updatedAt })) return false;
+      await db.healthDays.put(row);
+      return true;
+    }
+    case 'healthMeds': {
+      const row = fromRemoteHealthMed(id, data);
+      // Лекарство без названия в справочнике бесполезно.
+      if (!row.name) return false;
+      const local = await db.healthMeds.get(id);
+      if (!shouldApply(local, { updatedAt })) return false;
+      await db.healthMeds.put(row);
+      return true;
+    }
   }
 }
 
@@ -723,6 +745,18 @@ async function applyTombstone(type: SyncEntity, refId: string, deletedAt: number
       return deleteBudgetRow('assets', refId, deletedAt);
     case 'snapshot':
       return deleteBudgetRow('snapshots', refId, deletedAt);
+    case 'healthDay': {
+      const local = await db.healthDays.get(refId);
+      if (!local || deletedAt < local.updatedAt) return false;
+      await db.healthDays.delete(refId);
+      return true;
+    }
+    case 'healthMed': {
+      const local = await db.healthMeds.get(refId);
+      if (!local || deletedAt < local.updatedAt) return false;
+      await db.healthMeds.delete(refId);
+      return true;
+    }
     case 'profile': {
       const row = await db.kv.get(PROFILE_KEY);
       const local = row?.value as Profile | undefined;
@@ -853,6 +887,22 @@ async function collectDirty(name: SyncedCollection): Promise<PushRow[]> {
         id: row.id,
         updatedAt: row.updatedAt,
         payload: toRemoteSnapshot(row)
+      }));
+    }
+    case 'healthDays': {
+      const rows = await db.healthDays.where('dirty').equals(1).limit(MAX_BATCH_WRITES).toArray();
+      return rows.map((row) => ({
+        id: row.id,
+        updatedAt: row.updatedAt,
+        payload: toRemoteHealthDay(row)
+      }));
+    }
+    case 'healthMeds': {
+      const rows = await db.healthMeds.where('dirty').equals(1).limit(MAX_BATCH_WRITES).toArray();
+      return rows.map((row) => ({
+        id: row.id,
+        updatedAt: row.updatedAt,
+        payload: toRemoteHealthMed(row)
       }));
     }
   }
@@ -996,6 +1046,8 @@ export async function wipeCloud(): Promise<void> {
   const taskIds = (await db.tasks.toCollection().primaryKeys()) as string[];
   const projectIds = (await db.projects.toCollection().primaryKeys()) as string[];
   const projectCardIds = (await db.projectCards.toCollection().primaryKeys()) as string[];
+  const healthDayIds = (await db.healthDays.toCollection().primaryKeys()) as string[];
+  const healthMedIds = (await db.healthMeds.toCollection().primaryKeys()) as string[];
 
   rows.push(...topicIds.map((id) => tombstoneOf('topic', id, ts)));
   rows.push(...planIds.map((id) => tombstoneOf('plan', id, ts)));
@@ -1006,6 +1058,8 @@ export async function wipeCloud(): Promise<void> {
   rows.push(...taskIds.map((id) => tombstoneOf('task', id, ts)));
   rows.push(...projectIds.map((id) => tombstoneOf('project', id, ts)));
   rows.push(...projectCardIds.map((id) => tombstoneOf('projectCard', id, ts)));
+  rows.push(...healthDayIds.map((id) => tombstoneOf('healthDay', id, ts)));
+  rows.push(...healthMedIds.map((id) => tombstoneOf('healthMed', id, ts)));
   if (await db.kv.get(PROFILE_KEY)) rows.push(tombstoneOf('profile', PROFILE_DOC_ID, ts));
 
   if (rows.length > 0) await db.tombstones.bulkPut(rows);

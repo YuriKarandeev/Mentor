@@ -19,3 +19,7 @@ Thumbs.db
 *.log
 .vscode/*
 !.vscode/extensions.json
+
+# Личные выгрузки старого планировщика: не коммитим содержимое
+/planer-backup-*.json
+/assistant-export*.json

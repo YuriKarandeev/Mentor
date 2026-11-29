@@ -8,6 +8,8 @@ import type {
   BudgetObligation,
   BudgetSnapshot,
   BudgetTransaction,
+  HealthDay,
+  HealthMed,
   MemoryRow,
   MoneyAccount,
   MonthBudget,
@@ -35,6 +37,13 @@ import {
 import { AI_MAX_NOTES, AI_MAX_TITLE, text, validDate, validTime } from '../utils/planner.ts';
 import { normalizeDoneDates, normalizeDays } from '../utils/tasks.ts';
 import {
+  HEALTH_MED_NAME_MAX,
+  normalizeHealthDose,
+  normalizeHealthMarks,
+  normalizeHealthSlot,
+  normalizeHealthState
+} from '../utils/health.ts';
+import {
   CARD_MAX_NOTES,
   CARD_MAX_TITLE,
   PROJECT_MAX_NOTES,
@@ -60,7 +69,9 @@ export type SyncedCollection =
   | 'budgets'
   | 'obligations'
   | 'assets'
-  | 'snapshots';
+  | 'snapshots'
+  | 'healthDays'
+  | 'healthMeds';
 
 export const SYNCED_COLLECTIONS: SyncedCollection[] = [
   'topics',
@@ -78,7 +89,9 @@ export const SYNCED_COLLECTIONS: SyncedCollection[] = [
   'budgets',
   'obligations',
   'assets',
-  'snapshots'
+  'snapshots',
+  'healthDays',
+  'healthMeds'
 ];
 
 export const COLLECTION_PROFILE = 'profile';
@@ -130,6 +143,10 @@ export function collectionForTombstone(type: Tombstone['type']): string {
       return 'assets';
     case 'snapshot':
       return 'snapshots';
+    case 'healthDay':
+      return 'healthDays';
+    case 'healthMed':
+      return 'healthMeds';
   }
 }
 
@@ -568,6 +585,64 @@ export function fromRemoteSnapshot(id: string, data: Record<string, unknown>): B
   return {
     id,
     ...normalizeSnapshot(data),
+    createdAt: Number(data.createdAt ?? updatedAt),
+    updatedAt,
+    dirty: 0
+  };
+}
+
+/* --- Здоровье: день и лекарство --- */
+
+/**
+ * День здоровья в облако. `date` дублируется в документе, хотя id уже равен
+ * дате: так проще читать выгрузку и проверять данные без знания ключа.
+ */
+export function toRemoteHealthDay(day: HealthDay): Record<string, unknown> {
+  return {
+    date: day.date,
+    state: normalizeHealthState(day.state),
+    marks: normalizeHealthMarks(day.marks),
+    createdAt: day.createdAt,
+    updatedAt: day.updatedAt,
+    schemaVersion: CLOUD_SCHEMA_VERSION
+  };
+}
+
+/** Документ облака → день здоровья; битую дату движок отбросит. */
+export function fromRemoteHealthDay(id: string, data: Record<string, unknown>): HealthDay {
+  const updatedAt = pickUpdatedAt(data);
+  const date = validDate(id) || validDate(data.date);
+  return {
+    id: date,
+    date,
+    state: normalizeHealthState(data.state),
+    marks: normalizeHealthMarks(data.marks ?? data.meds),
+    createdAt: Number(data.createdAt ?? updatedAt),
+    updatedAt,
+    dirty: 0
+  };
+}
+
+export function toRemoteHealthMed(med: HealthMed): Record<string, unknown> {
+  return {
+    name: med.name,
+    doseMg: normalizeHealthDose(med.doseMg),
+    slot: normalizeHealthSlot(med.slot),
+    active: med.active !== false,
+    createdAt: med.createdAt,
+    updatedAt: med.updatedAt,
+    schemaVersion: CLOUD_SCHEMA_VERSION
+  };
+}
+
+export function fromRemoteHealthMed(id: string, data: Record<string, unknown>): HealthMed {
+  const updatedAt = pickUpdatedAt(data);
+  return {
+    id,
+    name: text(data.name, HEALTH_MED_NAME_MAX),
+    doseMg: normalizeHealthDose(data.doseMg),
+    slot: normalizeHealthSlot(data.slot),
+    active: data.active !== false,
     createdAt: Number(data.createdAt ?? updatedAt),
     updatedAt,
     dirty: 0

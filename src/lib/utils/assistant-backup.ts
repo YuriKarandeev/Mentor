@@ -31,6 +31,20 @@ import {
   type CardColumn
 } from './projects.ts';
 import { TASK_MAX_NOTES, TASK_MAX_TITLE } from './tasks.ts';
+import {
+  HEALTH_SLOTS as HEALTH_SLOT_DEFS,
+  HEALTH_STATE_LABELS,
+  healthStateLabel,
+  normalizeHealthDose,
+  normalizeHealthMarks,
+  normalizeHealthSlot,
+  normalizeHealthState,
+  type HealthMarks,
+  type HealthSlot
+} from './health.ts';
+
+export { HEALTH_STATE_LABELS };
+export const HEALTH_SLOTS = HEALTH_SLOT_DEFS;
 
 /**
  * Аварийный предел глубины: защищает от повреждённого JSON с бесконечной
@@ -47,23 +61,6 @@ export const NO_DATE_PROJECT = 'Без срока';
 export const ASSISTANT_ARCHIVE_TAG = 'ассистент';
 /** Заголовок единственной заметки с дневником здоровья и справочником лекарств. */
 export const HEALTH_ARCHIVE_TITLE = 'Дневник здоровья «Ассистента»';
-
-/** Старые состояния здоровья: подписи нужны для архивной заметки. */
-export const HEALTH_STATE_LABELS: Record<string, string> = {
-  strongUp: 'Подъём',
-  up: 'Лёгкий +',
-  ok: 'Норма',
-  down: 'Лёгкий −',
-  strongDown: 'Спад'
-};
-
-/** Слоты приёма лекарств в старом приложении. */
-export const HEALTH_SLOTS = [
-  { id: 'morning', label: 'Утро' },
-  { id: 'day', label: 'День' },
-  { id: 'evening', label: 'Вечер' },
-  { id: 'night', label: 'Перед сном' }
-] as const;
 
 export interface AssistantEvent {
   id: string;
@@ -418,31 +415,31 @@ function preservedText(value: unknown, max: number): string {
 
 /** Доза лекарства: старый справочник ограничивал её 1000 мг. */
 function doseMg(value: unknown): number {
-  const n = Math.round((Number(value) || 0) * 10) / 10;
-  return Number.isFinite(n) && n > 0 ? Math.min(n, 1000) : 0;
+  return normalizeHealthDose(value);
 }
 
 /** Слот приёма: неизвестное значение становится «утром», как в старом коде. */
-function medSlot(value: unknown): string {
-  const raw = text(value);
-  return HEALTH_SLOTS.some((slot) => slot.id === raw) ? raw : HEALTH_SLOTS[0].id;
+function medSlot(value: unknown): HealthSlot {
+  return normalizeHealthSlot(value);
 }
 
 /** Состояние здоровья: неизвестное значение не подписываем, но день сохраняем. */
 function healthState(value: unknown): string {
-  const raw = text(value);
-  return raw && raw in HEALTH_STATE_LABELS ? raw : '';
+  return normalizeHealthState(value);
 }
 
-/** Отметки приёма: новый объект `meds` главнее старых флагов. */
-function healthSlots(source: Record<string, unknown>): Record<string, boolean> {
+/**
+ * Отметки приёма: новый объект `meds` главнее старых флагов. В ранних
+ * копиях «Ассистента» были только `medMorning` и `medEvening`.
+ */
+function healthSlots(source: Record<string, unknown>): HealthMarks {
   const stored = asRecord(source.meds);
-  const legacy: Record<string, string> = { morning: 'medMorning', evening: 'medEvening' };
-  const out: Record<string, boolean> = {};
-  for (const slot of HEALTH_SLOTS) {
-    out[slot.id] = stored ? stored[slot.id] === true : Boolean(legacy[slot.id] && source[legacy[slot.id]] === true);
+  const marks = normalizeHealthMarks(stored);
+  if (!stored) {
+    marks.morning = source.medMorning === true;
+    marks.evening = source.medEvening === true;
   }
-  return out;
+  return marks;
 }
 
 function parseEvents(items: unknown[], counter: Counter, tombstones: Set<string>): AssistantEvent[] {
@@ -992,6 +989,11 @@ export interface AssistantNoteDraft {
   kind: 'work' | 'chat' | 'health';
 }
 
+/** Лекарство, готовое к записи: детерминированный id для повторного импорта. */
+export interface AssistantHealthMedDraft extends AssistantMed {
+  legacyId: string;
+}
+
 export interface AssistantImportPlan {
   events: AssistantEvent[];
   tasks: AssistantTaskDraft[];
@@ -1002,6 +1004,10 @@ export interface AssistantImportPlan {
   programs: AssistantProjectDraft[];
   /** Архивные заметки: работы, чат, здоровье — по выбранным опциям. */
   notes: AssistantNoteDraft[];
+  /** Дни здоровья для раздела «Здоровье» (режим `health: 'module'`). */
+  healthDays: AssistantHealthDay[];
+  /** Справочник лекарств для раздела «Здоровье». */
+  healthMeds: AssistantHealthMedDraft[];
   /** Что не переносится и почему — для сообщения в настройках. */
   skipped: {
     /** Дела без срока, если выбран режим `skip`; в режиме backlog — 0. */
@@ -1035,8 +1041,11 @@ export interface AssistantImportOptions {
   programs?: 'projects' | 'skip';
   /** Чат: `archive` (по умолчанию) — заметки, `skip` — не переносить. */
   messages?: 'archive' | 'skip';
-  /** Здоровье: `archive` — заметка с таблицами, `skip` (по умолчанию) — отчёт. */
-  health?: 'archive' | 'skip';
+  /**
+   * Здоровье: `module` (по умолчанию) — записи в разделе «Здоровье»,
+   * `archive` — одна заметка с таблицами (старое поведение), `skip` — отчёт.
+   */
+  health?: 'module' | 'archive' | 'skip';
 }
 
 /** Старая колонка → колонка нового канбана: «идея» и «план» живут в «Надо». */
@@ -1187,7 +1196,7 @@ function healthNote(
     const divider = `| --- | --- | ${HEALTH_SLOTS.map(() => '---').join(' | ')} |`;
     const rows = days.map((day) => {
       const marks = HEALTH_SLOTS.map((slot) => (day.meds[slot.id] ? '✓' : ''));
-      return `| ${formatDateRu(day.date)} | ${HEALTH_STATE_LABELS[day.state] ?? '—'} | ${marks.join(' | ')} |`;
+      return `| ${formatDateRu(day.date)} | ${day.state ? healthStateLabel(day.state) : '—'} | ${marks.join(' | ')} |`;
     });
     parts.push('## Состояние по дням', [header, divider, ...rows].join('\n'));
   }
@@ -1304,7 +1313,8 @@ function chatNote(source: string, session: AssistantChatMessage[]): AssistantNot
  * - свободные карточки канбана попадают в служебный проект «Из „Ассистента“»;
  * - порядок карточек считается отдельно внутри каждой колонки;
  * - работы и чат по умолчанию становятся архивными заметками, программы —
- *   проектами, здоровье — только по явной опции `health: 'archive'`.
+ *   проектами, здоровье — записями раздела «Здоровье» (`health: 'module'`);
+ *   `archive` остаётся совместимым режимом одной заметки.
  */
 export function planAssistantImport(
   parsed: ParsedAssistantBackup,
@@ -1315,7 +1325,8 @@ export function planAssistantImport(
   const worksMode = options.works === 'skip' ? 'skip' : 'notes';
   const programsMode = options.programs === 'skip' ? 'skip' : 'projects';
   const messagesMode = options.messages === 'skip' ? 'skip' : 'archive';
-  const healthMode = options.health === 'archive' ? 'archive' : 'skip';
+  const healthMode =
+    options.health === 'archive' ? 'archive' : options.health === 'skip' ? 'skip' : 'module';
   const source = parsed.source;
 
   const tasks: AssistantTaskDraft[] = [];
@@ -1460,6 +1471,14 @@ export function planAssistantImport(
     const health = healthNote(source, parsed.healthDays, parsed.meds);
     if (health) notes.push(health);
   }
+  const healthDays = healthMode === 'module' ? parsed.healthDays : [];
+  const healthMeds: AssistantHealthMedDraft[] =
+    healthMode === 'module'
+      ? parsed.meds.map((med) => ({
+          ...med,
+          legacyId: legacyRecordId(source, 'med', med.id)
+        }))
+      : [];
 
   const warnings: string[] = [];
   if (tasksWithoutDate > 0) {
@@ -1501,9 +1520,11 @@ export function planAssistantImport(
   if (parsed.healthDays.length > 0 || parsed.meds.length > 0) {
     const healthTotal = `здоровье — ${parsed.healthDays.length} дн., лекарства — ${parsed.meds.length}`;
     warnings.push(
-      healthMode === 'archive'
-        ? `Дневник здоровья сохранён в архив: ${healthTotal}.`
-        : `Не перенесено: ${healthTotal}.`
+      healthMode === 'module'
+        ? `Дневник здоровья перенесён в раздел «Здоровье»: ${healthTotal}.`
+        : healthMode === 'archive'
+          ? `Дневник здоровья сохранён в архив: ${healthTotal}.`
+          : `Не перенесено: ${healthTotal}.`
     );
   }
 
@@ -1514,6 +1535,8 @@ export function planAssistantImport(
     projects,
     programs,
     notes,
+    healthDays,
+    healthMeds,
     skipped: {
       tasksWithoutDate,
       mirroredCards,

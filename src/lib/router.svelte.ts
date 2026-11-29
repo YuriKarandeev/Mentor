@@ -9,6 +9,7 @@ export type Route =
   | { name: 'topic'; id: string; tab: TopicTab }
   | { name: 'calendar' }
   | { name: 'tasks' }
+  | { name: 'health' }
   | { name: 'projects'; id: string }
   | { name: 'budget'; tab: BudgetTab }
   | { name: 'assistant' }
@@ -40,6 +41,7 @@ function parse(hash: string): Route {
   if (head === 'new') return { name: 'new-topic' };
   if (head === 'calendar') return { name: 'calendar' };
   if (head === 'tasks') return { name: 'tasks' };
+  if (head === 'health') return { name: 'health' };
   if (head === 'projects') {
     return { name: 'projects', id: parts[1] ? decodeURIComponent(parts[1]) : '' };
   }

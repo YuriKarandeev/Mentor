@@ -4,6 +4,7 @@
   import AssistantPage from './lib/pages/AssistantPage.svelte';
   import BudgetPage from './lib/pages/BudgetPage.svelte';
   import CalendarPage from './lib/pages/CalendarPage.svelte';
+  import HealthPage from './lib/pages/HealthPage.svelte';
   import LibraryPage from './lib/pages/LibraryPage.svelte';
   import MorePage from './lib/pages/MorePage.svelte';
   import NewTopicPage from './lib/pages/NewTopicPage.svelte';
@@ -26,6 +27,7 @@
     { path: '/', key: 'topics', label: 'Темы', icon: '📚' },
     { path: '/calendar', key: 'calendar', label: 'Календарь', icon: '🗓' },
     { path: '/tasks', key: 'tasks', label: 'Дела', icon: '✅' },
+    { path: '/health', key: 'health', label: 'Здоровье', icon: '🩺' },
     { path: '/projects', key: 'projects', label: 'Проекты', icon: '📋' },
     { path: '/budget', key: 'budget', label: 'Бюджет', icon: '💰' },
     { path: '/assistant', key: 'assistant', label: 'Помощник', icon: '🤖' },
@@ -81,7 +83,12 @@
   const current = $derived(route.name === 'topic' ? 'topics' : route.name);
   /** В нижней панели «Библиотека» и «Настройки» подсвечивают «Ещё». */
   const bottomCurrent = $derived(
-    current === 'library' || current === 'settings' || current === 'projects' ? 'more' : current
+    current === 'library' ||
+      current === 'settings' ||
+      current === 'projects' ||
+      current === 'health'
+      ? 'more'
+      : current
   );
   const topicId = $derived(route.name === 'topic' ? route.id : '');
   const topicTab = $derived(route.name === 'topic' ? route.tab : 'plan');
@@ -137,6 +144,8 @@
         <CalendarPage />
       {:else if route.name === 'tasks'}
         <TasksPage />
+      {:else if route.name === 'health'}
+        <HealthPage />
       {:else if route.name === 'projects'}
         <ProjectsPage id={projectId} />
       {:else if route.name === 'budget'}

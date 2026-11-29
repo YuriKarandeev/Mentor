@@ -11,6 +11,8 @@
  */
 import {
   db,
+  type HealthDay,
+  type HealthMed,
   type Note,
   type PlannerEvent,
   type PlannerTask,
@@ -21,14 +23,17 @@ import { notifyLocalChange } from './signal';
 import { now } from '../utils/ids';
 import { normalizeDoneDates, normalizeDays } from '../utils/tasks';
 import { normalizeColumn, normalizeOrder } from '../utils/projects';
+import { normalizeHealthMarks, normalizeHealthSlot, normalizeHealthState } from '../utils/health';
 import {
   NO_DATE_PROJECT,
   assistantTaskKey,
+  dateAtNoon,
   legacyRecordId,
   parseAssistantBackup,
   planAssistantImport,
   type AssistantCard,
   type AssistantEvent,
+  type AssistantHealthMedDraft,
   type AssistantImportOptions,
   type AssistantImportPlan,
   type AssistantNoteDraft,
@@ -41,6 +46,7 @@ import {
 export type {
   AssistantCard,
   AssistantEvent,
+  AssistantHealthMedDraft,
   AssistantImportOptions,
   AssistantImportPlan,
   AssistantNoteDraft,
@@ -63,6 +69,10 @@ export interface ImportResult {
   cards: number;
   /** Архивные заметки: работы, чат и здоровье (если включены). */
   notes: number;
+  /** Дни здоровья, добавленные в раздел «Здоровье». */
+  healthDays: number;
+  /** Лекарства, добавленные в справочник. */
+  healthMeds: number;
   /** Программы обучения, перенесённые отдельными проектами. */
   programs: number;
   /** Сколько дел без срока стали карточками проекта «Без срока». */
@@ -103,6 +113,10 @@ interface ImportWork {
   cards: ProjectCard[];
   /** Архивные заметки: работы, чат и здоровье. */
   notes: Note[];
+  /** Дни здоровья: id — сама дата. */
+  healthDays: HealthDay[];
+  /** Справочник лекарств с детерминированными id. */
+  healthMeds: HealthMed[];
   /** Проекты из старых программ обучения. */
   programs: Project[];
   /** Сколько карточек реально добавлено в проект «Без срока». */
@@ -121,15 +135,25 @@ function createdAtOf(value: number, fallback: number): number {
  */
 async function prepareAssistantImport(plan: AssistantImportPlan): Promise<ImportWork> {
   const ts = now();
-  const [knownEvents, knownTasks, knownProjects, knownCards, knownNotes, tombstoneRows] =
-    await Promise.all([
-      db.events.toArray(),
-      db.tasks.toArray(),
-      db.projects.toArray(),
-      db.projectCards.toArray(),
-      db.notes.toArray(),
-      db.tombstones.toArray()
-    ]);
+  const [
+    knownEvents,
+    knownTasks,
+    knownProjects,
+    knownCards,
+    knownNotes,
+    knownHealthDays,
+    knownHealthMeds,
+    tombstoneRows
+  ] = await Promise.all([
+    db.events.toArray(),
+    db.tasks.toArray(),
+    db.projects.toArray(),
+    db.projectCards.toArray(),
+    db.notes.toArray(),
+    db.healthDays.toArray(),
+    db.healthMeds.toArray(),
+    db.tombstones.toArray()
+  ]);
 
   const work: ImportWork = {
     events: [],
@@ -137,6 +161,8 @@ async function prepareAssistantImport(plan: AssistantImportPlan): Promise<Import
     projects: [],
     cards: [],
     notes: [],
+    healthDays: [],
+    healthMeds: [],
     programs: [],
     backlog: 0,
     duplicates: 0,
@@ -162,6 +188,8 @@ async function prepareAssistantImport(plan: AssistantImportPlan): Promise<Import
     knownCards.map((row) => cardKey(row.projectId, row.title, row.column))
   );
   const noteById = new Set(knownNotes.map((row) => row.id));
+  const healthDayById = new Set(knownHealthDays.map((row) => row.id));
+  const healthMedById = new Set(knownHealthMeds.map((row) => row.id));
 
   /* события: детерминированный id, затем сверка со старым импортом */
   for (const event of plan.events) {
@@ -346,6 +374,53 @@ async function prepareAssistantImport(plan: AssistantImportPlan): Promise<Import
     noteById.add(note.legacyId);
   }
 
+  /* здоровье: день уникален по дате, лекарство — по legacy-id */
+  for (const day of plan.healthDays) {
+    if (healthDayById.has(day.date)) {
+      work.duplicates += 1;
+      continue;
+    }
+    if (tombstoned.has(`healthDay:${day.date}`)) {
+      work.tombstones += 1;
+      continue;
+    }
+    const created = dateAtNoon(day.date) || createdAtOf(day.updatedAt, ts);
+    const updated = Math.max(created, createdAtOf(day.updatedAt, created));
+    work.healthDays.push({
+      id: day.date,
+      date: day.date,
+      state: normalizeHealthState(day.state),
+      marks: normalizeHealthMarks(day.meds),
+      createdAt: created,
+      updatedAt: updated,
+      dirty: 1
+    });
+    healthDayById.add(day.date);
+  }
+
+  for (const med of plan.healthMeds) {
+    if (healthMedById.has(med.legacyId)) {
+      work.duplicates += 1;
+      continue;
+    }
+    if (tombstoned.has(`healthMed:${med.legacyId}`)) {
+      work.tombstones += 1;
+      continue;
+    }
+    const created = createdAtOf(med.createdAt, ts);
+    work.healthMeds.push({
+      id: med.legacyId,
+      name: med.name,
+      doseMg: med.doseMg,
+      slot: normalizeHealthSlot(med.slot),
+      active: med.active,
+      createdAt: created,
+      updatedAt: Math.max(created, createdAtOf(med.updatedAt, created)),
+      dirty: 1
+    });
+    healthMedById.add(med.legacyId);
+  }
+
   return work;
 }
 
@@ -356,6 +431,8 @@ function resultOf(plan: AssistantImportPlan, work: ImportWork): ImportResult {
     projects: work.projects.length,
     cards: work.cards.length,
     notes: work.notes.length,
+    healthDays: work.healthDays.length,
+    healthMeds: work.healthMeds.length,
     programs: work.programs.length,
     backlog: work.backlog,
     duplicates: work.duplicates,
@@ -396,11 +473,13 @@ export async function importAssistantPlan(plan: AssistantImportPlan): Promise<Im
     work.projects.length > 0 ||
     work.cards.length > 0 ||
     work.programs.length > 0 ||
-    work.notes.length > 0
+    work.notes.length > 0 ||
+    work.healthDays.length > 0 ||
+    work.healthMeds.length > 0
   ) {
     await db.transaction(
       'rw',
-      [db.events, db.tasks, db.projects, db.projectCards, db.notes],
+      [db.events, db.tasks, db.projects, db.projectCards, db.notes, db.healthDays, db.healthMeds],
       async () => {
         if (work.events.length > 0) await db.events.bulkPut(work.events);
         if (work.tasks.length > 0) await db.tasks.bulkPut(work.tasks);
@@ -408,6 +487,8 @@ export async function importAssistantPlan(plan: AssistantImportPlan): Promise<Im
         if (work.programs.length > 0) await db.projects.bulkPut(work.programs);
         if (work.cards.length > 0) await db.projectCards.bulkPut(work.cards);
         if (work.notes.length > 0) await db.notes.bulkPut(work.notes);
+        if (work.healthDays.length > 0) await db.healthDays.bulkPut(work.healthDays);
+        if (work.healthMeds.length > 0) await db.healthMeds.bulkPut(work.healthMeds);
       }
     );
     notifyLocalChange();

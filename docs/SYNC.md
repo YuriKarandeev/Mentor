@@ -47,6 +47,8 @@ users/{uid}/
   obligations/{obId}   { title, kind, amount, frequency, dueDay, dueDate, active, remind, categoryId, accountId, assetId, notes, createdAt, updatedAt, srvUpdatedAt }
   assets/{assetId}     { title, kind, assetClass, value, ratePercent, notes, createdAt, updatedAt, srvUpdatedAt }
   snapshots/{YYYY-MM-DD} { date, assetsTotal, liabilitiesTotal, netWorth, notes, createdAt, updatedAt, srvUpdatedAt }
+  healthDays/{YYYY-MM-DD} { date, state, marks{morning,day,evening,night}, createdAt, updatedAt, srvUpdatedAt }
+  healthMeds/{medId}   { name, doseMg, slot, active, createdAt, updatedAt, srvUpdatedAt }
   push/{deviceId}      { endpoint, keys{p256dh,auth}, label, ua, timeZone, updatedAt }
   pushPlan/{deviceId}  { items[{key,at,title,body,tag,url}], leadMinutes, timeZone, version, testAt? }
   pushState/{deviceId} { sent{key:ISO}, lastRunAt, lastTestAt, lastError, planState, planCount, planNextAt, planUpdatedAt, updatedAt }
@@ -75,6 +77,20 @@ users/{uid}/
 Удаление проекта убирает и его карточки: локально, надгробиями `project`/`projectCard`
 и отдельной зачисткой коллекции в облаке.
 
+### Здоровье в облаке
+
+`healthDays/{YYYY-MM-DD}` — один документ на дату, id совпадает с `date`. В документе
+лежат состояние дня (`strongUp`, `up`, `ok`, `down`, `strongDown` или пустая строка)
+и четыре булевы отметки слотов `marks`: утро, день, вечер, перед сном. Отметка
+относится к слоту, а не к лекарству, поэтому изменения справочника не переписывают
+историю. День без даты не применяется; при равных `updatedAt` остаётся локальная
+версия.
+
+`healthMeds/{medId}` — справочник лекарств: название, доза в миллиграммах, слот и
+признак активности. Лекарство без названия движок отбрасывает. Удаление дня или
+лекарства оставляет надгробия `healthDay`/`healthMed`, поэтому запись не воскресает
+с другого устройства.
+
 ### Бюджет в облаке
 
 Семь коллекций бюджета устроены так же, как события и дела: белый список полей, `updatedAt`
@@ -90,7 +106,8 @@ users/{uid}/
 - `transactions` без валидной даты, нулевой суммы или без счёта не применяются: такая
   операция не участвует ни в остатке, ни в потоке.
 - Надгробия (`account`, `category`, `transaction`, `budget`, `obligation`, `asset`,
-  `snapshot`) удаляют локальную строку, только если она не новее самого надгробия.
+  `snapshot`, `healthDay`, `healthMed`) удаляют локальную строку, только если она
+  не новее самого надгробия.
 - `accounts` и `obligations` на устройствах не связаны жёстко: если счёт удалён, его операции
   остаются в журнале, но перестают попадать в остатки. Поэтому клиент не даёт удалить счёт
   с операциями — только архив.
@@ -132,6 +149,7 @@ users/{uid}/
 | --- | --- |
 | Темы, планы, сообщения чата, конспекты, память темы | да |
 | События календаря и дела с повтором | да |
+| Проекты, карточки, здоровье по дням и лекарства | да |
 | Профиль (имя, цели, интересы, стиль) | да |
 | `appToken`, `deepseekKey`, адрес прокси, модель, тема оформления | **нет** |
 | Экспорт/импорт JSON | остаётся локальной операцией |
