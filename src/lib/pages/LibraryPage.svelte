@@ -7,6 +7,7 @@
   import { settings } from '../stores/settings.svelte';
   import { toasts } from '../stores/toast.svelte';
   import { sync } from '../sync/state.svelte';
+  import { ASSISTANT_ARCHIVE_TAG } from '../utils/assistant-backup';
 
   let query = $state('');
   let busy = $state(false);
@@ -14,6 +15,8 @@
   let citations = $state<Citation[]>([]);
   let error = $state('');
   let notes = $state<Note[]>([]);
+  /** Архив переезда: работы, чат и здоровье из «Ассистента». */
+  let archive = $state<Note[]>([]);
   /** Раскрытые конспекты: по умолчанию все свёрнуты до названия. */
   let expandedIds = $state<Record<string, boolean>>({});
   let savedDraft = $state(false);
@@ -22,6 +25,9 @@
   async function load(): Promise<void> {
     const all = await db.notes.toArray();
     notes = all.filter((n) => n.source === 'book').sort((a, b) => b.createdAt - a.createdAt);
+    archive = all
+      .filter((n) => n.source !== 'book' && (n.tags ?? []).includes(ASSISTANT_ARCHIVE_TAG))
+      .sort((a, b) => b.createdAt - a.createdAt);
   }
 
   $effect(() => {
@@ -113,6 +119,7 @@
   async function remove(id: string): Promise<void> {
     await deleteNote(id);
     notes = notes.filter((n) => n.id !== id);
+    archive = archive.filter((n) => n.id !== id);
     delete expandedIds[id];
   }
 </script>
@@ -180,6 +187,17 @@
   {#each notes as n (n.id)}
     <NoteCard note={n} open={!!expandedIds[n.id]} onToggle={() => toggleNote(n.id)} onRemove={() => remove(n.id)} />
   {/each}
+
+  {#if archive.length > 0}
+    <h2 class="sec">Архив из «Ассистента» · {archive.length}</h2>
+    <p class="mute tiny hint">
+      Работы, переписка и дневник здоровья, сохранённые при переезде. Это копии для истории:
+      наставник их не использует.
+    </p>
+    {#each archive as n (n.id)}
+      <NoteCard note={n} open={!!expandedIds[n.id]} onToggle={() => toggleNote(n.id)} onRemove={() => remove(n.id)} />
+    {/each}
+  {/if}
 </div>
 
 <style>

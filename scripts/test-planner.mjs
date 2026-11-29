@@ -1,6 +1,8 @@
 /**
- * Проверки календаря: даты/время, действия помощника и промпт
- * (src/lib/utils/planner.ts, api/planner-actions.ts, api/planner-tools.ts, api/prompts.ts).
+ * Проверки календаря и импорта: даты/время, действия помощника, промпт,
+ * разбор копии «Ассистента» и архивные заметки
+ * (src/lib/utils/planner.ts, api/planner-actions.ts, api/planner-tools.ts,
+ * api/prompts.ts, utils/assistant-backup.ts).
  *
  * Чистые функции: без браузера, Dexie, сети и ключа API.
  * Запуск: npm run test:planner
@@ -296,8 +298,9 @@ const planned = backup.planAssistantImport(
   { today: '2026-11-28' }
 );
 
-check(planned.tasks.length === 2, 'план: дело без срока не переносится');
-check(planned.skipped.tasksWithoutDate === 1, 'план: дело без срока посчитано пропущенным');
+check(planned.tasks.length === 2, 'план: дела со сроком остаются делами');
+check(planned.backlog.length === 1, 'план: дело без срока попадает в backlog');
+check(planned.skipped.tasksWithoutDate === 0, 'план: в режиме backlog дело без срока не считается пропущенным');
 check(
   planned.tasks[0].onceDate === '2026-12-01' && planned.tasks[0].doneDate === '2026-12-01',
   'план: срок становится датой, «сделано» отмечается на сроке'
@@ -331,6 +334,279 @@ const service = planned.projects.find((project) => project.title === backup.FREE
 check(Boolean(service) && service.cards.length === 1, 'план: свободные карточки идут в служебный проект');
 check(service.cards[0].column === 'todo', 'план: «идея» и «план» схлопываются в «Надо»');
 
+const backlogCard = planned.projects
+  .find((project) => project.title === backup.NO_DATE_PROJECT)
+  ?.cards.find((card) => card.title === 'Без срока');
+check(Boolean(backlogCard) && backlogCard.column === 'todo', 'план: backlog становится карточкой «Надо»');
+check(
+  planned.tasks[0].legacyId.startsWith('legacy-planer-task-') &&
+    planned.projects[0].legacyId.startsWith('legacy-planer-project-') &&
+    remodel.cards[0].legacyId.startsWith('legacy-planer-card-'),
+  'план: у записей детерминированные legacy-id'
+);
+const plannedAgain = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    app: 'planer',
+    state: {
+      tasks: [{ id: 't1', title: 'Полить цветы', deadline: '2026-12-01' }],
+      projects: [{ id: 'p1', title: 'Ремонт', subtasks: [{ id: 's1', title: 'Стены' }] }]
+    }
+  }),
+  { today: '2026-11-28' }
+);
+check(
+  plannedAgain.tasks[0].legacyId === planned.tasks[0].legacyId &&
+    plannedAgain.projects[0].cards[0].legacyId === remodel.cards[0].legacyId,
+  'план: повторный разбор даёт те же id'
+);
+
+const isoEvent = backup.parseAssistantBackup({
+  events: [
+    {
+      id: 'iso',
+      title: 'ISO',
+      date: '2026-11-27',
+      createdAt: '2026-11-27T10:30:00.000Z'
+    }
+  ]
+});
+check(
+  isoEvent.events[0].createdAt === Date.parse('2026-11-27T10:30:00.000Z'),
+  'импорт: ISO-строка createdAt не теряется'
+);
+
+const doneSubtask = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    state: {
+      projects: [
+        { id: 'p', title: 'Готовое', subtasks: [{ id: 's', title: 'Сделано', column: 'planned', done: true }] }
+      ]
+    }
+  })
+);
+check(doneSubtask.projects[0].cards[0].column === 'done', 'план: флаг done подзадачи важнее колонки');
+
+const skipNoDate = backup.planAssistantImport(
+  backup.parseAssistantBackup({ state: { tasks: [{ id: 'nd', title: 'Без срока' }] } }),
+  { tasksWithoutDate: 'skip' }
+);
+check(
+  skipNoDate.tasks.length === 0 &&
+    skipNoDate.backlog.length === 0 &&
+    skipNoDate.skipped.tasksWithoutDate === 1,
+  'план: режим skip оставляет дело без срока только в отчёте'
+);
+
+const tombstoned = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    state: {
+      events: [{ id: 'e1', title: 'Удалено', date: '2026-11-27' }],
+      tasks: [
+        { id: 't1', title: 'Удалено', deadline: '2026-11-27' },
+        { id: 't2', title: 'Живое', deadline: '2026-11-28' }
+      ],
+      projects: [
+        { id: 'p1', title: 'Удалено', subtasks: [] },
+        {
+          id: 'p2',
+          title: 'Живое',
+          subtasks: [
+            { id: 's1', title: 'Удалено', column: 'planned' },
+            { id: 's2', title: 'Осталось', column: 'planned' }
+          ]
+        }
+      ],
+      kanbanCards: [{ id: 'k1', title: 'Удалено', column: 'idea' }],
+      tombstones: {
+        events: { e1: '2026-11-27T10:00:00.000Z' },
+        tasks: { t1: '2026-11-27T10:00:00.000Z' },
+        projects: { p1: '2026-11-27T10:00:00.000Z' },
+        kanbanCards: { k1: '2026-11-27T10:00:00.000Z' },
+        'projects/p2/subtasks': { s1: '2026-11-27T10:00:00.000Z' }
+      }
+    }
+  })
+);
+check(
+  tombstoned.events.length === 0 &&
+    tombstoned.tasks.length === 1 &&
+    tombstoned.projects.length === 1 &&
+    tombstoned.projects[0].cards.length === 1,
+  'импорт: надгробия старого приложения не воскрешают записи'
+);
+check(tombstoned.skipped.tombstones === 5, 'импорт: надгробия посчитаны в отчёте');
+
+const orphan = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    state: {
+      kanbanCards: [{ id: 'k2', title: 'Осиротевшее зеркало', column: 'planned', taskId: 'missing' }]
+    }
+  })
+);
+const orphanProject = orphan.projects.find((project) => project.title === backup.FREE_CARDS_PROJECT);
+check(
+  Boolean(orphanProject) &&
+    orphanProject.cards.length === 1 &&
+    orphanProject.cards[0].notes.includes('Дело-зеркало не найдено') &&
+    orphan.skipped.orphanMirrors === 1,
+  'план: зеркало удалённого дела сохраняется как карточка'
+);
+
+const mixed = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    state: {
+      events: [{ id: 'e', title: 'Событие', date: '2026-11-27', notes: 'x'.repeat(500) }],
+      health: { '2026-11-27': {} },
+      meds: [{ id: 'm' }],
+      works: [{ id: 'w' }],
+      programs: [{ id: 'pr' }],
+      messages: [{ id: 'msg' }]
+    }
+  })
+);
+check(mixed.truncated === 1, 'план: обрезанные поля посчитаны');
+check(
+  mixed.warnings.some((warning) => warning.includes('здоровье')) &&
+    mixed.sourceCounts.healthDays === 1 &&
+    mixed.unsupported.messages === 1,
+  'план: дополнительные разделы видны в отчёте'
+);
+
+/* ---------- работы, программы, чат и здоровье ---------- */
+
+const extras = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    app: 'planer',
+    state: {
+      works: [
+        { id: 'w1', title: 'Сет', date: '2026-10-01', url: 'https://example.com/set' },
+        { id: 'w2', title: 'Удалённая', date: '2026-10-02' },
+        { id: 'w3', title: '   ', date: '2026-10-03' }
+      ],
+      programs: [
+        {
+          id: 'pr1',
+          title: 'Курс',
+          url: 'https://example.com/course',
+          done: false,
+          createdAt: '2026-01-01T00:00:00.000Z'
+        },
+        { id: 'pr2', title: 'Старый курс', done: true },
+        { id: 'pr3', title: '   ' }
+      ],
+      messages: [
+        { id: 'm1', role: 'user', text: 'Привет\nМир', at: '2026-10-01T10:00:00.000Z' },
+        {
+          id: 'm2',
+          role: 'assistant',
+          text: 'Готово',
+          at: '2026-10-01T10:05:00.000Z',
+          aiLines: ['Создано событие'],
+          aiStatus: 'applied'
+        },
+        { id: 'm3', role: 'user', text: 'Позже', at: '2026-10-01T20:00:00.000Z' }
+      ],
+      health: {
+        '2026-10-01': {
+          state: 'ok',
+          meds: { morning: true, day: false, evening: true, night: false },
+          updatedAt: '2026-10-01T20:00:00.000Z'
+        },
+        '2026-10-02': { state: 'down', medMorning: true, medEvening: false }
+      },
+      meds: [
+        { id: 'med1', name: 'Аспирин', doseMg: 100, slot: 'morning', active: true },
+        { id: 'med2', name: 'Магний', doseMg: '200', slot: 'evening', active: false }
+      ],
+      tombstones: {
+        works: { w2: '2026-10-02T10:00:00.000Z' },
+        programs: { pr2: '2026-10-02T10:00:00.000Z' },
+        messages: { m3: '2026-10-01T20:00:00.000Z' }
+      }
+    }
+  }),
+  { health: 'archive' }
+);
+
+const workNotes = extras.notes.filter((note) => note.kind === 'work');
+const chatNotes = extras.notes.filter((note) => note.kind === 'chat');
+const healthNotes = extras.notes.filter((note) => note.kind === 'health');
+check(
+  workNotes.length === 1 && workNotes[0].title === 'Сет' && workNotes[0].tags.includes('работа'),
+  'план: работы становятся архивными заметками'
+);
+check(
+  workNotes[0].citations[0]?.url === 'https://example.com/set',
+  'план: ссылка работы сохраняется в цитате'
+);
+check(
+  extras.programs.length === 1 &&
+    extras.programs[0].title === 'Курс' &&
+    extras.programs[0].status === 'active' &&
+    extras.programs[0].kind === 'program',
+  'план: программы становятся отдельными проектами'
+);
+check(
+  chatNotes.length === 1 &&
+    chatNotes[0].md.includes('Привет\nМир') &&
+    chatNotes[0].md.includes('Предложенные изменения (применены)'),
+  'план: чат архивируется с переводами строк и статусом действий'
+);
+check(
+  healthNotes.length === 1 &&
+    healthNotes[0].md.includes('Аспирин') &&
+    healthNotes[0].md.includes('Норма') &&
+    healthNotes[0].md.includes('✓'),
+  'план: здоровье и лекарства сохраняются одной таблицей'
+);
+check(
+  extras.skipped.tombstones === 3 &&
+    extras.invalid === 2 &&
+    extras.sourceCounts.works === 3 &&
+    extras.sourceCounts.programs === 3 &&
+    extras.sourceCounts.messages === 3,
+  'план: надгробия и мусор в дополнительных разделах посчитаны'
+);
+
+const extrasAgain = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    app: 'planer',
+    state: {
+      works: [{ id: 'w1', title: 'Сет', date: '2026-10-01', url: 'https://example.com/set' }],
+      programs: [{ id: 'pr1', title: 'Курс' }],
+      messages: [{ id: 'm1', role: 'user', text: 'Привет\nМир', at: '2026-10-01T10:00:00.000Z' }]
+    }
+  })
+);
+check(
+  extrasAgain.notes.find((note) => note.kind === 'work')?.legacyId === workNotes[0].legacyId &&
+    extrasAgain.programs[0].legacyId === extras.programs[0].legacyId &&
+    extrasAgain.notes.find((note) => note.kind === 'chat')?.legacyId === chatNotes[0].legacyId,
+  'план: у архивных заметок и программ детерминированные id'
+);
+
+const skippedExtras = backup.planAssistantImport(
+  backup.parseAssistantBackup({
+    state: {
+      works: [{ id: 'w1', title: 'Сет', date: '2026-10-01' }],
+      programs: [{ id: 'pr1', title: 'Курс' }],
+      messages: [{ id: 'm1', role: 'user', text: 'Привет', at: '2026-10-01T10:00:00.000Z' }],
+      health: { '2026-10-01': { state: 'ok' } }
+    }
+  }),
+  { works: 'skip', programs: 'skip', messages: 'skip', health: 'skip' }
+);
+check(
+  skippedExtras.notes.length === 0 &&
+    skippedExtras.programs.length === 0 &&
+    skippedExtras.warnings.some((warning) => warning.includes('Работы не перенесены')) &&
+    skippedExtras.warnings.some((warning) => warning.includes('Программы не перенесены')) &&
+    skippedExtras.warnings.some((warning) => warning.includes('Чат не перенесён')),
+  'план: опции skip оставляют дополнительные разделы только в отчёте'
+);
+check(backup.safeUrl('javascript:alert(1)') === '', 'импорт: опасные ссылки отбрасываются');
+check(backup.safeUrl('https://example.com/x') === 'https://example.com/x', 'импорт: http(s)-ссылки сохраняются');
+
 const deep = [];
 let branch = deep;
 for (let depth = 0; depth < 8; depth += 1) {
@@ -341,8 +617,8 @@ for (let depth = 0; depth < 8; depth += 1) {
 const deepPlan = backup.planAssistantImport(
   backup.parseAssistantBackup({ state: { projects: [{ title: 'Глубокий', subtasks: deep }] } })
 );
-check(deepPlan.projects[0].cards.length === backup.SUBTASK_MAX_DEPTH, 'план: глубина подзадач ограничена');
-check(deepPlan.invalid === 1, 'план: обрезанная ветка считается мусором');
+check(deepPlan.projects[0].cards.length === 8, 'план: все восемь уровней подзадач сохраняются');
+check(deepPlan.invalid === 0, 'план: глубокая вложенность не считается мусором');
 
 /* ---------- инструмент модели ---------- */
 

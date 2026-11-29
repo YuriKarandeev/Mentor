@@ -22,7 +22,13 @@
   import { sync } from '../sync/state.svelte';
   import { firebaseConfig } from '../sync/config';
   import { describeSyncError, rulesConsoleUrl, type SyncStep } from '../sync/errors';
-  import { importAssistantFileText } from '../sync/import-assistant';
+  import {
+    importAssistantFileText,
+    previewAssistantFileText,
+    type AssistantImportOptions,
+    type ImportResult
+  } from '../sync/import-assistant';
+  import { NO_DATE_PROJECT } from '../utils/assistant-backup';
   import { formatDate } from '../utils/format';
   import {
     REMINDER_LEADS,
@@ -224,12 +230,39 @@
   let syncHint = $state('');
   let syncFailed = $state(false);
 
-  /** Импорт календаря из «Ассистента»: статус под кнопкой. */
+  /** Импорт календаря из «Ассистента»: предпросмотр и статус под кнопкой. */
   let assistantBusy = $state(false);
   let assistantMessage = $state('');
   let assistantFailed = $state(false);
+  let assistantRaw = $state('');
+  let assistantPreview = $state<ImportResult | null>(null);
+  /** Что делать с разделами, у которых нет прямого аналога в новом приложении. */
+  let assistantWorks = $state(true);
+  let assistantPrograms = $state(true);
+  let assistantChat = $state(true);
+  let assistantHealth = $state(false);
+  let assistantNoDate = $state(true);
 
   const loadEngine = () => import('../sync/engine');
+
+  function assistantOptions(): AssistantImportOptions {
+    return {
+      tasksWithoutDate: assistantNoDate ? 'backlog' : 'skip',
+      works: assistantWorks ? 'notes' : 'skip',
+      programs: assistantPrograms ? 'projects' : 'skip',
+      messages: assistantChat ? 'archive' : 'skip',
+      health: assistantHealth ? 'archive' : 'skip'
+    };
+  }
+
+  /** Настройки относятся ко всему файлу: после их смены нужен новый предпросмотр. */
+  function resetAssistantPreview(): void {
+    if (!assistantRaw) return;
+    assistantRaw = '';
+    assistantPreview = null;
+    assistantFailed = false;
+    assistantMessage = 'Настройки импорта изменились — проверьте файл заново.';
+  }
 
   /** Ошибка Firebase → понятный текст; подсказку показываем под сообщением. */
   function failText(e: unknown, step: SyncStep): string {
@@ -426,7 +459,7 @@
 
   async function exportData(): Promise<void> {
     const payload = {
-      version: 5,
+      version: 6,
       exportedAt: new Date().toISOString(),
       topics: await db.topics.toArray(),
       plans: await db.plans.toArray(),
@@ -444,7 +477,8 @@
       obligations: await db.obligations.toArray(),
       assets: await db.assets.toArray(),
       snapshots: await db.snapshots.toArray(),
-      kv: await db.kv.toArray()
+      kv: await db.kv.toArray(),
+      tombstones: await db.tombstones.toArray()
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -492,7 +526,8 @@
           db.obligations,
           db.assets,
           db.snapshots,
-          db.kv
+          db.kv,
+          db.tombstones
         ],
         async () => {
           if (Array.isArray(json.topics)) await db.topics.bulkPut(normalizeRows(json.topics));
@@ -527,6 +562,9 @@
             );
             await db.kv.bulkPut(rows as never[]);
           }
+          if (Array.isArray(json.tombstones)) {
+            await db.tombstones.bulkPut(normalizeRows(json.tombstones));
+          }
         }
       );
       toasts.success('Данные импортированы. Обновите страницу.');
@@ -537,10 +575,43 @@
     }
   }
 
+  /** Короткий отчёт до и после записи: новые строки, дубли и предупреждения. */
+  function assistantSummary(result: ImportResult, preview: boolean): string {
+    const created =
+      result.events +
+      result.tasks +
+      result.projects +
+      result.cards +
+      result.notes +
+      result.programs;
+    const parts = [
+      `события: ${result.events}`,
+      `дела: ${result.tasks}`,
+      `проекты: ${result.projects}`,
+      `карточки: ${result.cards}`
+    ];
+    if (result.notes > 0) parts.push(`заметки: ${result.notes}`);
+    if (result.programs > 0) parts.push(`программы: ${result.programs}`);
+    if (result.backlog > 0) parts.push(`без срока: ${result.backlog}`);
+    if (result.duplicates > 0) parts.push(`уже были: ${result.duplicates}`);
+    const skipped = result.skipped + result.invalid;
+    if (skipped > 0) parts.push(`пропущено: ${skipped}`);
+    if (result.orphanMirrors > 0) parts.push(`зеркал без дела: ${result.orphanMirrors}`);
+    if (result.tombstones > 0) parts.push(`скрыто надгробиями: ${result.tombstones}`);
+    const head = preview
+      ? created > 0
+        ? 'Проверка: будет добавлено — '
+        : 'Проверка: новых записей нет — '
+      : created > 0
+        ? 'Импортировано — '
+        : 'Новых записей нет — ';
+    const tail = result.warnings.length > 0 ? ` ${result.warnings.join(' ')}` : '';
+    return `${head}${parts.join(' · ')}.${tail}`;
+  }
+
   /**
-   * Импорт из «Ассистента»: события, дела, проекты и карточки канбана. Принимает
-   * файл копии (`{ app, state }`) или «голое» состояние из localStorage старого
-   * приложения. Повторный импорт не задваивает записи.
+   * Первый шаг импорта: только читает файл и показывает отчёт. В базу ничего
+   * не пишется, пока пользователь не нажмёт «Импортировать».
    */
   async function importAssistant(e: Event): Promise<void> {
     const input = e.currentTarget as HTMLInputElement;
@@ -549,19 +620,37 @@
     assistantBusy = true;
     assistantFailed = false;
     assistantMessage = '';
+    assistantPreview = null;
+    assistantRaw = '';
     try {
-      const result = await importAssistantFileText(await file.text());
-      const created = result.events + result.tasks + result.projects + result.cards;
-      const parts = [
-        `События: ${result.events}`,
-        `дела: ${result.tasks}`,
-        `проекты: ${result.projects}`,
-        `карточки: ${result.cards}`
-      ];
-      if (result.duplicates > 0) parts.push(`уже были: ${result.duplicates}`);
-      const skipped = result.skipped + result.invalid;
-      if (skipped > 0) parts.push(`пропущено: ${skipped}`);
-      assistantMessage = parts.join(' · ');
+      const raw = await file.text();
+      const result = await previewAssistantFileText(raw, assistantOptions());
+      assistantRaw = raw;
+      assistantPreview = result;
+      assistantMessage = assistantSummary(result, true);
+    } catch (err) {
+      assistantFailed = true;
+      assistantMessage = errorText(err);
+      toasts.error('Не удалось проверить файл');
+    } finally {
+      assistantBusy = false;
+      input.value = '';
+    }
+  }
+
+  /** Второй шаг: атомарная запись уже проверенного файла. */
+  async function confirmAssistantImport(): Promise<void> {
+    if (!assistantRaw) return;
+    assistantBusy = true;
+    assistantFailed = false;
+    assistantMessage = '';
+    try {
+      const result = await importAssistantFileText(assistantRaw, assistantOptions());
+      assistantMessage = assistantSummary(result, false);
+      assistantPreview = null;
+      assistantRaw = '';
+      const created =
+        result.events + result.tasks + result.projects + result.cards + result.notes + result.programs;
       toasts.success(created > 0 ? 'Данные «Ассистента» импортированы' : 'Новых записей нет');
     } catch (err) {
       assistantFailed = true;
@@ -569,8 +658,14 @@
       toasts.error('Импорт не удался');
     } finally {
       assistantBusy = false;
-      input.value = '';
     }
+  }
+
+  function cancelAssistantImport(): void {
+    assistantRaw = '';
+    assistantPreview = null;
+    assistantMessage = 'Импорт отменён: в базу ничего не записано.';
+    assistantFailed = false;
   }
 
   async function wipe(): Promise<void> {
@@ -1048,14 +1143,37 @@
   <section class="card col">
     <h2>Переезд из «Ассистента»</h2>
     <p class="mute tiny">
-      В «Ассистенте» откройте «Данные» → «Экспорт в JSON» и загрузите файл сюда: переедут события
-      календаря, дела со сроком, проекты с подзадачами-карточками и свободные карточки канбана.
-      Повторная загрузка того же файла ничего не задвоит; дела без срока и карточки-зеркала дел
-      будут пропущены.
+      В «Ассистенте» откройте «Данные» → «Экспорт в JSON» и проверьте файл здесь: сначала покажем
+      отчёт, запись начнётся только по кнопке «Импортировать». Переедут события календаря, дела,
+      проекты с подзадачами-карточками и свободные карточки канбана. Дела без срока попадут в проект
+      «{NO_DATE_PROJECT}». Повторная загрузка того же файла ничего не задвоит: у записей
+      детерминированные id, а надгробия старого приложения не воскрешают удалённое.
     </p>
+    <div class="col" style="gap: 6px; margin: 2px 0 4px">
+      <label class="switch">
+        <input type="checkbox" bind:checked={assistantWorks} onchange={resetAssistantPreview} />
+        <span>Работы — архивными заметками в библиотеку</span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" bind:checked={assistantPrograms} onchange={resetAssistantPreview} />
+        <span>Программы обучения — отдельными проектами</span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" bind:checked={assistantChat} onchange={resetAssistantPreview} />
+        <span>Чат — архивом в библиотеку (не в чат наставника)</span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" bind:checked={assistantHealth} onchange={resetAssistantPreview} />
+        <span>Здоровье и лекарства — архивной заметкой (по умолчанию выключено)</span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" bind:checked={assistantNoDate} onchange={resetAssistantPreview} />
+        <span>Дела без срока — в проект «{NO_DATE_PROJECT}»</span>
+      </label>
+    </div>
     <div class="row wrap">
       <label class="btn btn-sm" style="margin: 0">
-        {assistantBusy ? 'Импортирую…' : 'Загрузить копию «Ассистента»'}
+        {assistantBusy ? 'Читаю файл…' : 'Проверить копию «Ассистента»'}
         <input
           type="file"
           accept="application/json,.json"
@@ -1064,6 +1182,12 @@
           style="display: none"
         />
       </label>
+      {#if assistantRaw && assistantPreview}
+        <button class="btn btn-primary btn-sm" onclick={confirmAssistantImport} disabled={assistantBusy}>
+          {assistantBusy ? 'Импортирую…' : 'Импортировать'}
+        </button>
+        <button class="btn btn-sm" onclick={cancelAssistantImport} disabled={assistantBusy}>Отмена</button>
+      {/if}
     </div>
     {#if assistantMessage}
       <div class={assistantFailed ? 'err' : 'ok'}>{assistantMessage}</div>
