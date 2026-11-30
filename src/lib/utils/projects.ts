@@ -5,6 +5,7 @@
  * прогресс и подписи. Всё, что пишется в базу, приходит сюда за «планом
  * перемещения» — так одну и ту же логику использует и страница, и тесты.
  */
+import { localDate, validDate } from './planner.ts';
 
 /** Колонки канбана. Порядок массива — порядок колонок на экране. */
 export type CardColumn = 'todo' | 'doing' | 'done';
@@ -170,4 +171,66 @@ export function compareProjects(
 /** Подпись дедлайна: «до 28.11.2026» или пустая строка. */
 export function dueLabel(dueDate: string): string {
   return dueDate ? `до ${dueDate.slice(8, 10)}.${dueDate.slice(5, 7)}.${dueDate.slice(0, 4)}` : '';
+}
+
+/** Полоса проекта на диаграмме Ганта. */
+export interface ProjectSpan {
+  /** «ГГГГ-ММ-ДД» начала полосы; пустая строка — дат нет совсем. */
+  start: string;
+  /** «ГГГГ-ММ-ДД» конца полосы, никогда не раньше начала. */
+  end: string;
+  /** Ни начала, ни срока: проект показывается в разделе «Без даты». */
+  undated: boolean;
+}
+
+/**
+ * Даты полосы проекта. Срок берётся у проекта, а если его нет — у самой
+ * поздней карточки со сроком: доска уже знает, когда всё должно быть готово.
+ * Начало без явной даты отсчитывается от создания проекта — так старые
+ * проекты попадают на диаграмму без ручной правки.
+ */
+export function projectSpan(
+  project: { startDate?: string; dueDate?: string; createdAt: number },
+  cards: Array<{ dueDate?: string }> = []
+): ProjectSpan {
+  const startDate = validDate(project.startDate);
+  const dueDate = validDate(project.dueDate);
+  const cardDue = cards.reduce((max, card) => {
+    const value = validDate(card.dueDate);
+    return value > max ? value : max;
+  }, '');
+  const end = dueDate || cardDue;
+  const created =
+    Number.isFinite(project.createdAt) && project.createdAt > 0
+      ? localDate(project.createdAt)
+      : '';
+  // Без срока нет и полосы: одинокие даты создания проектов в «Без даты»
+  // не должны растягивать ленту на годы назад.
+  const from = startDate || (end ? created || end : '');
+  if (!from) return { start: '', end: '', undated: true };
+  const to = end && end >= from ? end : from;
+  return { start: from, end: to, undated: false };
+}
+
+/**
+ * Подпись интервала проекта для списков: «01.03 – 30.04.2026»,
+ * «01.03.2026 – 30.04.2027», «с 01.03.2026» или «до 30.04.2026».
+ */
+export function spanLabel(start: string, end: string): string {
+  const from = validDate(start);
+  const to = validDate(end);
+  if (!from && !to) return '';
+  if (!from) return dueLabel(to);
+  if (!to) return `с ${ruDate(from)}`;
+  if (from === to) return `с ${ruDate(from)}`;
+  const sameYear = from.slice(0, 4) === to.slice(0, 4);
+  return sameYear ? `${ruShort(from)} – ${ruDate(to)}` : `${ruDate(from)} – ${ruDate(to)}`;
+}
+
+function ruDate(iso: string): string {
+  return `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+}
+
+function ruShort(iso: string): string {
+  return `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
 }

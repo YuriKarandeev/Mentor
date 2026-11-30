@@ -331,6 +331,8 @@ function restoredRow(spec: BackupTableSpec, row: BackupRow, restoreAt: number): 
   out.updatedAt = restoreAt;
   out.dirty = 1;
   if (spec.name === 'healthDays' || spec.name === 'snapshots') out.date = out[spec.idField];
+  // Копии до версии 8 не знают начала проекта: пустая строка вместо undefined.
+  if (spec.name === 'projects') out.startDate = validDate(out.startDate);
   return out;
 }
 

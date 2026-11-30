@@ -27,6 +27,8 @@
     boardOf,
     boardProgress,
     dueLabel,
+    projectSpan,
+    spanLabel,
     type CardColumn
   } from '../utils/projects';
 
@@ -49,6 +51,10 @@
   const currentCards = $derived(current ? cards.filter((card) => card.projectId === current.id) : []);
   const board = $derived(current ? boardOf(cards, current.id) : EMPTY_BOARD);
   const progress = $derived(boardProgress(currentCards));
+  /** Полоса проекта: начало, срок и подсказка «без дат» для заголовка. */
+  const currentSpan = $derived(
+    current ? projectSpan(current, currentCards) : { start: '', end: '', undated: true }
+  );
 
   async function load(): Promise<void> {
     const [list, own] = await Promise.all([allProjects(), allProjectCards()]);
@@ -88,6 +94,7 @@
     goal: string;
     notes: string;
     status: ProjectStatus;
+    startDate: string;
     dueDate: string;
   }): Promise<void> {
     const isEdit = Boolean(editingProject);
@@ -236,6 +243,7 @@
           {#each projects as project (project.id)}
             {@const own = cards.filter((card) => card.projectId === project.id)}
             {@const stats = boardProgress(own)}
+            {@const span = projectSpan(project, own)}
             <li>
               <button
                 class="project"
@@ -244,9 +252,9 @@
               >
                 <span class="ptitle">{project.title}</span>
                 <span class="pmeta">
-                  {PROJECT_STATUS_LABELS[project.status]}{project.dueDate
-                    ? ` · ${dueLabel(project.dueDate)}`
-                    : ''} · {stats.done}/{stats.total}
+                  {PROJECT_STATUS_LABELS[project.status]}{span.undated
+                    ? ''
+                    : ` · ${spanLabel(span.start, span.end)}`} · {stats.done}/{stats.total}
                 </span>
                 <span class="bar"><span class="fill" style={`width:${stats.pct}%`}></span></span>
               </button>
@@ -262,9 +270,11 @@
               <div class="grow">
                 <h2 class="project-title">{current.title}</h2>
                 <p class="mute small">
-                  {PROJECT_STATUS_LABELS[current.status]}{current.dueDate
-                    ? ` · ${dueLabel(current.dueDate)}`
-                    : ''}{current.goal ? ` · ${current.goal}` : ''}
+                  {PROJECT_STATUS_LABELS[current.status]}{currentSpan.undated
+                    ? ''
+                    : ` · ${spanLabel(currentSpan.start, currentSpan.end)}`}{current.goal
+                    ? ` · ${current.goal}`
+                    : ''}
                 </p>
               </div>
               <div class="row" style="gap: 6px">

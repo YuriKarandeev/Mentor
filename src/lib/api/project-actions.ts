@@ -29,6 +29,7 @@ export interface CreateProjectAction {
   title: string;
   goal: string;
   notes: string;
+  startDate: string;
   dueDate: string;
   status: ProjectStatus;
 }
@@ -39,6 +40,7 @@ export interface UpdateProjectAction {
   title?: string;
   goal?: string;
   notes?: string;
+  startDate?: string;
   dueDate?: string;
   status?: ProjectStatus;
 }
@@ -117,6 +119,7 @@ export function normalizeProjectAction(raw: unknown): ProjectAction | null {
       title,
       goal: text(source.goal, PROJECT_MAX_TITLE),
       notes: text(source.notes, PROJECT_MAX_NOTES),
+      startDate: validDate(source.startDate),
       dueDate: validDate(source.dueDate),
       status: statusOf(source.status) ?? 'active'
     };
@@ -133,6 +136,12 @@ export function normalizeProjectAction(raw: unknown): ProjectAction | null {
     }
     if (source.goal !== undefined) patch.goal = text(source.goal, PROJECT_MAX_TITLE);
     if (source.notes !== undefined) patch.notes = text(source.notes, PROJECT_MAX_NOTES);
+    if (source.startDate !== undefined) {
+      const startDate = validDate(source.startDate);
+      // Пустая строка — «снять начало», несуществующая дата — отказ.
+      if (!startDate && text(source.startDate)) return null;
+      patch.startDate = startDate;
+    }
     if (source.dueDate !== undefined) {
       const dueDate = validDate(source.dueDate);
       // Пустая строка — «снять срок», несуществующая дата — отказ.
@@ -314,6 +323,7 @@ export function applyProjectActions(
         goal: action.goal,
         notes: action.notes,
         status: action.status,
+        startDate: action.startDate,
         dueDate: action.dueDate,
         createdAt: ts,
         updatedAt: ts,
@@ -339,6 +349,7 @@ export function applyProjectActions(
         goal: action.goal ?? existing.goal,
         notes: action.notes ?? existing.notes,
         status: action.status ?? existing.status,
+        startDate: action.startDate ?? existing.startDate,
         dueDate: action.dueDate ?? existing.dueDate,
         updatedAt: ts,
         dirty: 1
@@ -503,8 +514,9 @@ export function describeProjectActions(actions: unknown[], state: ProjectActionS
     if (!action) return 'Непонятное действие с проектом — пропущено';
 
     if (action.type === 'project.create') {
+      const start = action.startDate ? `, начало ${formatDateRu(action.startDate)}` : '';
       const due = action.dueDate ? `, срок ${formatDateRu(action.dueDate)}` : '';
-      return `Создать проект «${action.title}»${due}`;
+      return `Создать проект «${action.title}»${start}${due}`;
     }
 
     if (action.type === 'project.update') {
@@ -513,6 +525,9 @@ export function describeProjectActions(actions: unknown[], state: ProjectActionS
       if (action.title) parts.push(`название «${action.title}»`);
       if (action.goal !== undefined) parts.push(`цель «${action.goal || 'пусто'}»`);
       if (action.notes !== undefined) parts.push('заметка');
+      if (action.startDate !== undefined) {
+        parts.push(action.startDate ? `начало ${formatDateRu(action.startDate)}` : 'без начала');
+      }
       if (action.dueDate !== undefined) {
         parts.push(action.dueDate ? `срок ${formatDateRu(action.dueDate)}` : 'без срока');
       }

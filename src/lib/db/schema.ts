@@ -7,7 +7,7 @@
  */
 
 /** Версия схемы; растёт вместе с миграциями в StudyDB. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /** Версия, с которой в копии появляются надгробия. */
 export const BACKUP_TOMBSTONES_SINCE = 7;

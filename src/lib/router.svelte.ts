@@ -11,6 +11,7 @@ export type Route =
   | { name: 'tasks' }
   | { name: 'health' }
   | { name: 'projects'; id: string }
+  | { name: 'timeline' }
   | { name: 'budget'; tab: BudgetTab }
   | { name: 'assistant' }
   | { name: 'library' }
@@ -45,6 +46,7 @@ function parse(hash: string): Route {
   if (head === 'projects') {
     return { name: 'projects', id: parts[1] ? decodeURIComponent(parts[1]) : '' };
   }
+  if (head === 'timeline') return { name: 'timeline' };
   if (head === 'budget') {
     const tab = (parts[1] ?? 'overview') as BudgetTab;
     return { name: 'budget', tab: BUDGET_TABS.includes(tab) ? tab : 'overview' };

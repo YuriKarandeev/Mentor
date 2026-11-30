@@ -260,6 +260,8 @@ async function prepareAssistantImport(plan: AssistantImportPlan): Promise<Import
         goal: '',
         notes: project.notes,
         status: project.status,
+        // У старого приложения плановой даты начала нет — полосу рисует срок.
+        startDate: '',
         dueDate: '',
         createdAt: createdAtOf(project.createdAt, ts),
         updatedAt: ts,
@@ -316,6 +318,7 @@ async function prepareAssistantImport(plan: AssistantImportPlan): Promise<Import
       goal: '',
       notes: program.notes,
       status: program.status,
+      startDate: '',
       dueDate: '',
       createdAt: createdAtOf(program.createdAt, ts),
       updatedAt: createdAtOf(program.updatedAt, program.createdAt || ts),

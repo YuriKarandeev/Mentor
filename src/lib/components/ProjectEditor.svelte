@@ -7,6 +7,7 @@
     goal: string;
     notes: string;
     status: ProjectStatus;
+    startDate: string;
     dueDate: string;
   }
 
@@ -31,6 +32,7 @@
     goal: '',
     notes: '',
     status: 'active',
+    startDate: '',
     dueDate: ''
   });
   let error = $state('');
@@ -52,9 +54,10 @@
           goal: project.goal,
           notes: project.notes,
           status: project.status,
+          startDate: project.startDate,
           dueDate: project.dueDate
         }
-      : { title: '', goal: '', notes: '', status: 'active', dueDate: '' };
+      : { title: '', goal: '', notes: '', status: 'active', startDate: '', dueDate: '' };
   });
 
   function submit(): void {
@@ -63,12 +66,18 @@
       error = 'Введите название проекта';
       return;
     }
+    // Диаграмма рисует полосу от начала до срока: перевёрнутые даты врут.
+    if (form.startDate && form.dueDate && form.startDate > form.dueDate) {
+      error = 'Начало не может быть позже срока';
+      return;
+    }
     error = '';
     onSave({
       title,
       goal: form.goal.trim(),
       notes: form.notes.trim(),
       status: form.status,
+      startDate: form.startDate,
       dueDate: form.dueDate
     });
   }
@@ -111,7 +120,11 @@
           placeholder="Что должно получиться в итоге"
         />
 
-        <div class="grid2">
+        <div class="grid3">
+          <div class="col">
+            <label for="project-start">Начало</label>
+            <input id="project-start" type="date" bind:value={form.startDate} />
+          </div>
           <div class="col">
             <label for="project-due">Срок</label>
             <input id="project-due" type="date" bind:value={form.dueDate} />
@@ -180,9 +193,9 @@
     font-size: 1.1rem;
   }
 
-  .grid2 {
+  .grid3 {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr 1fr 1fr;
     gap: 12px;
   }
 
@@ -196,7 +209,7 @@
   }
 
   @media (max-width: 560px) {
-    .grid2 {
+    .grid3 {
       grid-template-columns: 1fr;
     }
   }

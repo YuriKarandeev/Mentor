@@ -241,6 +241,8 @@ export interface Project {
   goal: string;
   notes: string;
   status: ProjectStatus;
+  /** Локальная дата «ГГГГ-ММ-ДД» начала проекта; пустая — не задано. */
+  startDate: string;
   /** Локальная дата «ГГГГ-ММ-ДД»; пустая строка — без срока. */
   dueDate: string;
   createdAt: number;
@@ -434,6 +436,16 @@ async function migrateToV2(tx: Transaction): Promise<void> {
   }
 }
 
+/** v8: у старых проектов появилось начало — пустая строка вместо undefined. */
+async function migrateProjectsToV8(tx: Transaction): Promise<void> {
+  await tx
+    .table('projects')
+    .toCollection()
+    .modify((row: { startDate?: string }) => {
+      if (typeof row.startDate !== 'string') row.startDate = '';
+    });
+}
+
 class StudyDB extends Dexie {
   topics!: Table<Topic, string>;
   plans!: Table<Plan, string>;
@@ -514,6 +526,34 @@ class StudyDB extends Dexie {
       healthDays: 'id, date, updatedAt, dirty',
       healthMeds: 'id, slot, updatedAt, dirty'
     });
+
+    // v8: у проекта появилось начало — полоса на диаграмме Ганта. Индексы не
+    // меняются (схема v7 повторена как есть), а миграция проставляет пустое
+    // значение старым записям: `Project.startDate` остаётся строкой.
+    this.version(8)
+      .stores({
+        topics: 'id, updatedAt, status, dirty',
+        plans: 'id, topicId, updatedAt, dirty',
+        messages: 'id, topicId, createdAt, updatedAt, dirty',
+        notes: 'id, topicId, createdAt, updatedAt, dirty',
+        memory: 'topicId, updatedAt, dirty',
+        events: 'id, date, updatedAt, dirty',
+        tasks: 'id, updatedAt, dirty',
+        projects: 'id, status, updatedAt, dirty',
+        projectCards: 'id, projectId, column, updatedAt, dirty',
+        accounts: 'id, order, updatedAt, dirty',
+        categories: 'id, kind, order, updatedAt, dirty',
+        transactions: 'id, date, accountId, categoryId, obligationId, updatedAt, dirty',
+        budgets: 'id, updatedAt, dirty',
+        obligations: 'id, dueDay, updatedAt, dirty',
+        assets: 'id, kind, updatedAt, dirty',
+        snapshots: 'id, date, updatedAt, dirty',
+        healthDays: 'id, date, updatedAt, dirty',
+        healthMeds: 'id, slot, updatedAt, dirty',
+        kv: 'key, dirty',
+        tombstones: 'id, type, dirty'
+      })
+      .upgrade((tx) => migrateProjectsToV8(tx));
   }
 }
 
@@ -1169,6 +1209,7 @@ export interface ProjectInput {
   goal?: string;
   notes?: string;
   status?: ProjectStatus;
+  startDate?: string;
   dueDate?: string;
 }
 
@@ -1185,10 +1226,10 @@ function normalizeProjectStatus(value: unknown): ProjectStatus {
   return value === 'paused' || value === 'done' ? value : 'active';
 }
 
-/** Проект без названия не существует; срок принимается только настоящий. */
+/** Проект без названия не существует; даты начала и срока принимаются только настоящие. */
 function normalizeProjectFields(
   input: ProjectInput
-): Pick<Project, 'title' | 'goal' | 'notes' | 'status' | 'dueDate'> {
+): Pick<Project, 'title' | 'goal' | 'notes' | 'status' | 'startDate' | 'dueDate'> {
   const title = text(input.title, PROJECT_MAX_TITLE);
   if (!title) throw new Error('У проекта должно быть название');
   return {
@@ -1196,6 +1237,7 @@ function normalizeProjectFields(
     goal: text(input.goal, PROJECT_MAX_TITLE),
     notes: text(input.notes, PROJECT_MAX_NOTES),
     status: normalizeProjectStatus(input.status),
+    startDate: validDate(input.startDate),
     dueDate: validDate(input.dueDate)
   };
 }
@@ -1248,6 +1290,7 @@ export async function updateProject(
     goal: patch.goal ?? existing.goal,
     notes: patch.notes ?? existing.notes,
     status: patch.status ?? existing.status,
+    startDate: patch.startDate ?? existing.startDate,
     dueDate: patch.dueDate ?? existing.dueDate
   });
   const row: Project = { ...existing, ...merged, updatedAt: now(), dirty: 1 };

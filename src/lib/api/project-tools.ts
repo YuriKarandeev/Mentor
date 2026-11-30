@@ -80,6 +80,11 @@ export const PROJECT_ACTIONS_TOOL = {
                 description:
                   'Колонка канбана: todo — «Надо», doing — «В работе», done — «Готово». Без колонки карточка встаёт в «Надо».'
               },
+              startDate: {
+                type: 'string',
+                description:
+                  'Начало проекта в формате ГГГГ-ММ-ДД. Пустая строка в project.update снимает начало; позже срока не ставь.'
+              },
               dueDate: {
                 type: 'string',
                 description:

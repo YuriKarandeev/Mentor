@@ -36,7 +36,9 @@ const {
   normalizeColumn,
   normalizeOrder,
   planMove,
-  planShift
+  planShift,
+  projectSpan,
+  spanLabel
 } = util;
 
 /* ---------- колонки и порядок ---------- */
@@ -104,6 +106,25 @@ check(compareProjects(project('A', 'active', ''), project('B', 'active', '')) < 
 check(dueLabel('2026-12-01') === 'до 01.12.2026', 'подпись срока читается по-русски');
 check(dueLabel('') === '', 'без срока подписи нет');
 
+const datedSpan = projectSpan(
+  { startDate: '2026-03-01', dueDate: '2026-04-30', createdAt: 1 },
+  [{ dueDate: '2026-05-01' }]
+);
+check(
+  datedSpan.start === '2026-03-01' && datedSpan.end === '2026-04-30',
+  'полоса проекта начинается в начале и заканчивается сроком проекта'
+);
+check(!datedSpan.undated, 'проект с датами не уходит в «Без даты»');
+check(
+  projectSpan({ startDate: '', dueDate: '', createdAt: 1 }).undated,
+  'проект без дат и без карточек остаётся без даты'
+);
+check(
+  projectSpan({ startDate: '', dueDate: '', createdAt: 1 }, [{ dueDate: '2026-05-01' }]).end === '2026-05-01',
+  'срок последней карточки подсказывает конец полосы'
+);
+check(spanLabel('2026-03-01', '2026-04-30') === '01.03 – 30.04.2026', 'подпись дат проекта в одном году');
+
 /* ---------- обмен с облаком ---------- */
 
 const projectRow = {
@@ -112,6 +133,7 @@ const projectRow = {
   goal: 'Новая кухня',
   notes: '',
   status: 'active',
+  startDate: '2026-11-01',
   dueDate: '2026-12-01',
   createdAt: 1,
   updatedAt: 2,
@@ -120,6 +142,7 @@ const projectRow = {
 const remoteProject = model.toRemoteProject(projectRow);
 check(!('dirty' in remoteProject) && remoteProject.title === 'Ремонт', 'проект в облако без служебного dirty');
 check(remoteProject.dueDate === '2026-12-01', 'срок проекта уходит в облако');
+check(remoteProject.startDate === '2026-11-01', 'начало проекта уходит в облако');
 
 const brokenProject = model.fromRemoteProject('p1', {
   title: 'Ремонт',
@@ -129,6 +152,18 @@ const brokenProject = model.fromRemoteProject('p1', {
 });
 check(brokenProject.status === 'active', 'неизвестный статус из облака становится активным');
 check(brokenProject.dueDate === '', 'несуществующая дата из облака отбрасывается');
+check(brokenProject.startDate === '', 'без начала проекта из облака поле остаётся пустой строкой');
+
+const partialProject = model.fromRemoteProject('p2', {
+  title: 'Дача',
+  startDate: '2026-05-01',
+  dueDate: '2026-09-30',
+  updatedAt: 5
+});
+check(
+  partialProject.startDate === '2026-05-01' && partialProject.dueDate === '2026-09-30',
+  'начало и срок читаются из облака'
+);
 
 const cardRow = {
   id: 'c1',
@@ -169,10 +204,17 @@ const promptsApi = await load('src/lib/api/prompts.ts');
 
 const { applyProjectActions, describeProjectActions, normalizeProjectAction } = projectActionsApi;
 
-const meta = { goal: '', notes: '', dueDate: '', createdAt: 1, updatedAt: 1, dirty: 0 };
+const meta = { goal: '', notes: '', startDate: '', dueDate: '', createdAt: 1, updatedAt: 1, dirty: 0 };
 const boardState = {
   projects: [
-    { ...meta, id: 'proj-remont', title: 'Ремонт', status: 'active' },
+    {
+      ...meta,
+      id: 'proj-remont',
+      title: 'Ремонт',
+      status: 'active',
+      startDate: '2026-11-01',
+      dueDate: '2027-02-01'
+    },
     { ...meta, id: 'proj-study', title: 'Учёба', status: 'paused' }
   ],
   cards: [
@@ -218,10 +260,23 @@ check(
   normalizeProjectAction({ type: 'project.update', id: 'proj-remont', dueDate: '2026-02-30' }) === null,
   'действия: несуществующий срок — отказ'
 );
+check(
+  normalizeProjectAction({ type: 'project.update', id: 'proj-remont', startDate: '' }).startDate === '',
+  'действия: пустое начало снимает дату'
+);
+check(
+  normalizeProjectAction({ type: 'project.update', id: 'proj-remont', startDate: '2026-02-30' }) === null,
+  'действия: несуществующее начало — отказ'
+);
+check(
+  normalizeProjectAction({ type: 'project.create', title: 'Дача', startDate: '2027-01-10' }).startDate ===
+    '2027-01-10',
+  'действия: начало проекта читается из ответа модели'
+);
 check(normalizeProjectAction({ type: 'project.archive', id: 'proj-remont' }) === null, 'действия: неизвестный тип отбрасывается');
 
 const createdProject = runProjects([
-  { type: 'project.create', title: 'Дача', goal: 'Теплица', dueDate: '2027-05-01' }
+  { type: 'project.create', title: 'Дача', goal: 'Теплица', startDate: '2027-03-01', dueDate: '2027-05-01' }
 ]);
 const createdProjectRow = createdProject.changes.projects.put[0];
 check(
@@ -232,6 +287,7 @@ check(
   createdProjectRow.dueDate === '2027-05-01' && createdProjectRow.dirty === 1,
   'действия: срок проекта сохранён, строка помечена dirty'
 );
+check(createdProjectRow.startDate === '2027-03-01', 'действия: начало проекта сохранено');
 check(createdProject.undo.projects.remove[0] === createdProjectRow.id, 'действия: откат удаляет созданный проект');
 
 const createdCard = runProjects([
@@ -308,6 +364,14 @@ check(
   'действия: неизвестный проект — пропуск с причиной'
 );
 
+const rescheduled = runProjects([
+  { type: 'project.update', id: 'proj-remont', startDate: '2026-12-01' }
+]);
+check(
+  rescheduled.changes.projects.put.find((row) => row.id === 'proj-remont').startDate === '2026-12-01',
+  'действия: project.update переносит начало проекта'
+);
+
 const removed = runProjects([{ type: 'card.delete', id: 'card-plumber' }]);
 check(
   removed.changes.cards.remove[0] === 'card-plumber' && removed.applied[0].kind === 'delete',
@@ -328,10 +392,13 @@ check(tooMany.applied.length === 4 && tooMany.skipped.length === 1, 'дейст�
 /* ---------- подписи, инструмент и промпт ---------- */
 
 const createLabel = describeProjectActions(
-  [{ type: 'project.create', title: 'Дача', dueDate: '2027-05-01' }],
+  [{ type: 'project.create', title: 'Дача', startDate: '2027-03-01', dueDate: '2027-05-01' }],
   boardState
 )[0];
-check(createLabel.includes('Дача') && createLabel.includes('01.05.2027'), 'действия: подпись создания проекта называет срок');
+check(
+  createLabel.includes('Дача') && createLabel.includes('01.05.2027') && createLabel.includes('01.03.2027'),
+  'действия: подпись создания проекта называет начало и срок'
+);
 
 const cardLabel = describeProjectActions(
   [{ type: 'card.create', projectId: 'proj-remont', title: 'Заказать дверь', column: 'doing' }],
@@ -354,12 +421,17 @@ const projectTool = projectToolsApi.PROJECT_ACTIONS_TOOL.function;
 check(projectTool.name === 'project_actions', 'действия: имя инструмента стабильно');
 check(projectTool.parameters.properties.actions.maxItems === 4, 'действия: схема ограничивает четырьмя действиями');
 check(projectTool.parameters.properties.actions.items.properties.type.enum.length === 7, 'действия: в схеме семь типов');
+check(
+  Boolean(projectTool.parameters.properties.actions.items.properties.startDate),
+  'действия: схема знает начало проекта'
+);
 
 const promptBoards = promptsApi.buildProjectsPrompt({ projects: boardState.projects, cards: boardState.cards });
 check(
   promptBoards.items.length === 2 && promptBoards.items[0].id === 'proj-remont',
   'промпт: активный проект выше проекта на паузе'
 );
+check(promptBoards.items[0].startDate === '2026-11-01', 'промпт: начало проекта передаётся модели');
 check(
   promptBoards.items[0].cards.map((item) => `${item.column}:${item.title}`).join() ===
     'todo:Купить краску,todo:Выбрать плитку,doing:Вызвать сантехника',
@@ -380,6 +452,8 @@ check(boardsSystem.includes('project_actions'), 'промпт: инструме�
 check(boardsSystem.includes('id: proj-remont') && boardsSystem.includes('id: card-paint'), 'промпт: id проектов и карточек');
 check(boardsSystem.includes('Не больше 4 действий с проектами'), 'промпт: лимит действий с проектами');
 check(boardsSystem.includes('«В работе»') && boardsSystem.includes('«Готово»'), 'промпт: названия колонок объяснены');
+check(boardsSystem.includes('начало 01.11.2026'), 'промпт: начало проекта читается по-русски');
+check(boardsSystem.includes('startDate'), 'промпт: правила называют поле начала проекта');
 check(
   !promptsApi.plannerAssistantSystem(calendarCtx).includes('project_actions'),
   'промпт: без доски проектов не обещаем'

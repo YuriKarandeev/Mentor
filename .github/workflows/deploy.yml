@@ -71,6 +71,9 @@ jobs:
       - name: Project board tests
         run: npm run test:projects
 
+      - name: Timeline tests
+        run: npm run test:timeline
+
       - name: Budget tests
         run: npm run test:budget
 

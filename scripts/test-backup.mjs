@@ -140,6 +140,7 @@ planData.topics = [
 ];
 planData.plans = [{ id: 'p1', topicId: 't1', title: 'План', createdAt: 50 }];
 planData.memory = [{ topicId: 't1', text: 'Память' }];
+planData.projects = [{ id: 'pr1', title: 'Ремонт' }, { id: 'pr2', title: 'Дача', startDate: '2026-05-01' }];
 planData.kv = [
   { key: 'profile', value: { name: 'Ученик', goals: ['цель'], interests: ['код'], updatedAt: 5 } },
   { key: 'settings', value: { deepseekKey: 'secret' } }
@@ -172,6 +173,14 @@ check(
 );
 check(plan.profile.value.goals.join() === 'цель', 'массивы профиля сохраняются');
 check(plan.rows.memory?.length === 1 && !('createdAt' in plan.rows.memory[0]), 'у памяти нет лишнего createdAt');
+check(
+  plan.rows.projects.find((row) => row.id === 'pr1').startDate === '',
+  'старый проект без начала восстанавливается с пустой строкой'
+);
+check(
+  plan.rows.projects.find((row) => row.id === 'pr2').startDate === '2026-05-01',
+  'начало проекта из копии сохраняется'
+);
 
 const tombIds = plan.tombstones.map((row) => row.id);
 check(tombIds.includes('topic:t3'), 'лишняя локальная тема получает надгробие');
@@ -293,7 +302,7 @@ check(
   !liveTarget.tombstones.some((row) => row.id === 'topic:t2'),
   'применение: надгробие восстановленной записи снимается'
 );
-check(applied.rows === 4, 'применение: в отчёте верное число строк');
+check(applied.rows === 6, 'применение: в отчёте верное число строк');
 check(applied.tombstones === 4, 'применение: в отчёте верное число надгробий');
 check(applied.profile === 'replaced', 'применение: профиль заменён');
 check(applied.tables.includes('topics') && applied.tables.includes('healthMeds'), 'применение: заменены все управляемые разделы');

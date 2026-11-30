@@ -38,7 +38,7 @@ users/{uid}/
   memory/{topicId}     { text, updatedAt, srvUpdatedAt }
   events/{eventId}     { title, date, time, endTime, allDay, notes, createdAt, updatedAt, srvUpdatedAt }
   tasks/{taskId}       { title, notes, days[], onceDate, time, done[], createdAt, updatedAt, srvUpdatedAt }
-  projects/{projectId} { title, goal, notes, status, dueDate, createdAt, updatedAt, srvUpdatedAt }
+  projects/{projectId} { title, goal, notes, status, startDate, dueDate, createdAt, updatedAt, srvUpdatedAt }
   projectCards/{cardId} { projectId, title, notes, column, order, dueDate, createdAt, updatedAt, srvUpdatedAt }
   accounts/{accountId} { title, kind, openingBalance, includeInFree, archived, order, notes, createdAt, updatedAt, srvUpdatedAt }
   categories/{catId}   { title, kind, group, essential, icon, archived, order, createdAt, updatedAt, srvUpdatedAt }
@@ -74,6 +74,11 @@ users/{uid}/
 Проекты (`projects`) и их карточки (`projectCards`) — канбан-доска. `column` принимает
 `todo`, `doing` или `done`, `order` — место внутри колонки (целое число, при перемещении
 перенумеровывается без пропусков). Карточка без `projectId` или без названия не применяется.
+`startDate` и `dueDate` — локальные даты «ГГГГ-ММ-ДД»; пустая строка значит «не задано»,
+битая дата нормализуется в пустую. По ним «Лента» рисует полосу проекта: без явного начала
+она отсчитывается от `createdAt`, а без срока — от самой поздней карточки со сроком. Старые
+документы без `startDate` читаются как проект без начала (схема базы 8, `CLOUD_SCHEMA_VERSION`
+не менялся: поле необязательное).
 Удаление проекта убирает и его карточки: локально, надгробиями `project`/`projectCard`
 и отдельной зачисткой коллекции в облаке.
 

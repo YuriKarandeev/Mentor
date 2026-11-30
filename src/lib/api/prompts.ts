@@ -409,6 +409,8 @@ export interface PlannerPromptProject {
   title: string;
   status: ProjectStatus;
   /** «ГГГГ-ММ-ДД» или пустая строка. */
+  startDate: string;
+  /** «ГГГГ-ММ-ДД» или пустая строка. */
   dueDate: string;
   cards: PlannerPromptCard[];
   hiddenCards: number;
@@ -450,6 +452,7 @@ export function buildProjectsPrompt(
         id: project.id,
         title: text(project.title, AI_MAX_TITLE),
         status: project.status,
+        startDate: validDate(project.startDate),
         dueDate: validDate(project.dueDate),
         cards: ordered.slice(0, maxCards),
         hiddenCards: Math.max(0, ordered.length - maxCards)
@@ -619,9 +622,10 @@ function plannerProjectsBlock(projects: PlannerPromptProjects): string {
   if (projects.items.length === 0) return 'Проектов нет.';
   const lines: string[] = [];
   for (const project of projects.items) {
+    const start = project.startDate ? `, начало ${formatDateRu(project.startDate)}` : '';
     const due = project.dueDate ? `, срок ${formatDateRu(project.dueDate)}` : '';
     const status = PROJECT_STATUS_LABELS[project.status] ?? project.status;
-    lines.push(`- ${project.title} | id: ${project.id} | ${status}${due}`);
+    lines.push(`- ${project.title} | id: ${project.id} | ${status}${start}${due}`);
     for (const card of project.cards) {
       lines.push(`  · ${COLUMN_LABELS[card.column]}: ${card.title} | id: ${card.id}`);
     }
@@ -642,7 +646,7 @@ function plannerProjectsBlock(projects: PlannerPromptProjects): string {
 function plannerProjectRules(): string {
   return `Проекты и канбан-доски:
 - Проекты и карточки — только через project_actions: календарь и дела — planner_actions, деньги — budget_actions. В одном ответе вызывай те инструменты, которые нужны.
-- project.create — новый проект; название обязательно, цель, заметка и срок — если названы. project.update — только id из списка выше: меняются переданные поля, пустой dueDate снимает срок.
+- project.create — новый проект; название обязательно, цель, заметка, начало (startDate) и срок (dueDate) — если названы. project.update — только id из списка выше: меняются переданные поля, пустые startDate и dueDate снимают дату. Если назван только срок, начало не выдумывай: оставь startDate пустым. Начало позже срока не передавай.
 - card.create принимает projectId из списка, название и колонку: todo — «Надо», doing — «В работе», done — «Готово». Колонка не названа — не передавай её: карточка встанет в «Надо».
 - card.update меняет название, заметку или срок карточки, card.move — перенос по колонкам; card.done с done: true отмечает карточку выполненной и переносит в «Готово», done: false возвращает её в работу.
 - «Добавь в проект „…“ карточку „…“» — card.create. Проект не назван, а он один — используй его; проектов несколько и непонятно, в какой, — спроси в reply. Карточку без названия не создавай.
