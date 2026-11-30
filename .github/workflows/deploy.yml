@@ -62,6 +62,9 @@ jobs:
       - name: Health tests
         run: npm run test:health
 
+      - name: Backup parse and restore plan tests
+        run: npm run test:backup
+
       - name: Task tests
         run: npm run test:tasks
 

@@ -25,6 +25,8 @@ import {
   type Tombstone,
   type Topic
 } from '../db/db';
+import { applyBackup, type RestoreResult } from '../db/restore';
+import type { ParsedBackup } from '../utils/backup';
 import { uid } from '../utils/ids';
 import { SYNC_ENABLED } from './config';
 import { describeSyncError, type SyncErrorInfo, type SyncStep } from './errors';
@@ -86,9 +88,14 @@ const CURSORS_KEY = 'sync:cursors';
 const AUTO_KEY = 'sync:auto';
 const DEVICE_KEY = 'sync:device';
 const LAST_KEY = 'sync:last';
+const RESTORE_PENDING_KEY = 'sync:restore-pending';
 const PROFILE_KEY = 'profile';
 const FULL_CYCLE_LIMIT = 4;
 const MAX_PULL_PAGES = 20;
+/** Верхняя граница догоняющей отправки: до 400 строк на коллекцию за проход. */
+const PUSH_ROUNDS_LIMIT = 50;
+/** Сколько ждать текущий цикл, прежде чем отказаться от восстановления. */
+const RESTORE_WAIT_MS = 30_000;
 
 interface Ctx {
   uid: string;
@@ -104,6 +111,11 @@ let listenersBound = false;
 let device: string | null = null;
 /** Фатальная ошибка: автоповторы бессмысленны, ждём действий пользователя. */
 let paused: SyncErrorInfo | null = null;
+/**
+ * Идёт замена локальной базы. В это время обычные циклы и таймеры не должны
+ * ни читать, ни писать облако: иначе pull вернёт строки, которые мы удаляем.
+ */
+let restoring = false;
 
 function reportError(e: unknown, step: SyncStep): SyncErrorInfo {
   const info = describeSyncError(e, step);
@@ -240,6 +252,7 @@ export async function setAutoSync(value: boolean): Promise<void> {
 }
 
 export async function syncNow(): Promise<void> {
+  if (restoring) throw new Error('Сейчас идёт восстановление копии. Дождитесь завершения.');
   // Ручной запуск повторяем даже после фатальной ошибки: пользователь мог
   // только что опубликовать правила или включить базу.
   paused = null;
@@ -275,7 +288,7 @@ function stopLoop(): void {
 }
 
 function scheduleSync(delay = 1500): void {
-  if (!ctx || !sync.auto || paused || debounce !== null) return;
+  if (!ctx || !sync.auto || paused || restoring || debounce !== null) return;
   debounce = setTimeout(() => {
     debounce = null;
     void syncOnce('auto');
@@ -285,6 +298,13 @@ function scheduleSync(delay = 1500): void {
 /* ------------------------------------------------------------ главный цикл */
 
 async function syncOnce(_reason: string): Promise<void> {
+  // Пока идёт восстановление, фоновая синхронизация не имеет права
+  // вмешиваться. Само восстановление вызывает runCycle напрямую.
+  if (restoring) return;
+  await runCycle(_reason);
+}
+
+async function runCycle(_reason: string): Promise<void> {
   const current = ctx;
   if (!current || running) return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -298,6 +318,13 @@ async function syncOnce(_reason: string): Promise<void> {
   let step: SyncStep = 'pull';
   try {
     let appliedRemote = 0;
+    // После замены копии сначала выталкиваем её в облако и только потом
+    // тянем чужое. Иначе pull успел бы вернуть старые строки до отправки.
+    if (await getKv<boolean>(RESTORE_PENDING_KEY, false)) {
+      step = 'push';
+      await pushUntilClean(current);
+      await db.kv.delete(RESTORE_PENDING_KEY);
+    }
     for (let i = 0; i < FULL_CYCLE_LIMIT; i += 1) {
       step = 'pull';
       const pulled = await pull(current);
@@ -318,6 +345,34 @@ async function syncOnce(_reason: string): Promise<void> {
     if (!info.fatal) scheduleSync(5000);
   } finally {
     running = false;
+  }
+}
+
+/**
+ * Отправляет всё, что помечено `dirty`, не делая pull. Нужно после замены:
+ * облако должно получить новую копию целиком, прежде чем отдавать старую.
+ */
+async function pushUntilClean(current: Ctx): Promise<void> {
+  for (let round = 0; round < PUSH_ROUNDS_LIMIT; round += 1) {
+    const pushed = await push(current);
+    sync.pending = await countPending();
+    if (sync.pending === 0) return;
+    // Нет dirty, но счётчик не ноль — значит пометки снялись не у всех строк.
+    if (pushed === 0) throw new Error('Не удалось отправить все локальные изменения в облако.');
+  }
+  throw new Error(
+    `В облако ушла только часть данных: осталось ${sync.pending} записей. Синхронизация повторит отправку.`
+  );
+}
+
+/** Ждёт завершения текущего цикла, чтобы замена не пересеклась с pull. */
+async function waitForSyncIdle(): Promise<void> {
+  const started = Date.now();
+  while (running) {
+    if (Date.now() - started > RESTORE_WAIT_MS) {
+      throw new Error('Синхронизация не завершилась за 30 секунд. Попробуйте восстановление ещё раз.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
@@ -973,22 +1028,27 @@ async function pushTombstones(current: Ctx): Promise<number> {
     if (tomb.type === 'project') await deleteRemoteProjectCards(current, tomb.refId);
   }
 
-  const batch = fsMod.writeBatch(fsDb);
-  for (const tomb of rows) {
-    // Надгробие остаётся в облаке: другие устройства должны узнать об удалении.
-    batch.set(fsMod.doc(fsDb, 'users', current.uid, COLLECTION_TOMBSTONES, tomb.id), {
-      type: tomb.type,
-      refId: tomb.refId,
-      deletedAt: tomb.deletedAt,
-      origin,
-      srvUpdatedAt: fsMod.serverTimestamp()
-    });
-    // Сами данные удаляем сразу — надгробие нужно только как сигнал.
-    batch.delete(
-      fsMod.doc(fsDb, 'users', current.uid, collectionForTombstone(tomb.type), docIdForTombstone(tomb))
-    );
+  // На одно надгробие нужны две операции: set самого надгробия и delete данных.
+  // Firestore разрешает 500 операций в батче, поэтому делим строки пополам,
+  // оставляя запас: 200 надгробий = 400 операций.
+  for (const batchRows of chunk(rows, Math.floor(MAX_BATCH_WRITES / 2))) {
+    const batch = fsMod.writeBatch(fsDb);
+    for (const tomb of batchRows) {
+      // Надгробие остаётся в облаке: другие устройства должны узнать об удалении.
+      batch.set(fsMod.doc(fsDb, 'users', current.uid, COLLECTION_TOMBSTONES, tomb.id), {
+        type: tomb.type,
+        refId: tomb.refId,
+        deletedAt: tomb.deletedAt,
+        origin,
+        srvUpdatedAt: fsMod.serverTimestamp()
+      });
+      // Сами данные удаляем сразу — надгробие нужно только как сигнал.
+      batch.delete(
+        fsMod.doc(fsDb, 'users', current.uid, collectionForTombstone(tomb.type), docIdForTombstone(tomb))
+      );
+    }
+    await batch.commit();
   }
-  await batch.commit();
   await db.tombstones.bulkDelete(rows.map((tomb) => tomb.id));
   return rows.length;
 }
@@ -1026,6 +1086,124 @@ async function deleteRemoteProjectCards(current: Ctx, projectId: string): Promis
   const batch = fsMod.writeBatch(fsDb);
   for (const docSnap of snapshot.docs) batch.delete(docSnap.ref);
   await batch.commit();
+}
+
+export type RestoreCloudState = 'local' | 'pushed' | 'pending';
+
+export interface RestoreOutcome {
+  restore: RestoreResult;
+  cloud: RestoreCloudState;
+  /** Причина, по которой данные остались только локально после замены. */
+  cloudError: string;
+}
+
+/**
+ * Восстановление копии с заменой. Если пользователь вошёл в аккаунт:
+ * сначала дожидаемся полной синхронизации, чтобы не потерять чужие правки;
+ * затем заменяем базу; затем только отправляем, без pull. Маркер
+ * `sync:restore-pending` переживает перезагрузку и офлайн: следующий обычный
+ * цикл сначала протолкнёт локальную копию и только потом потянет облако.
+ *
+ * Без входа данные меняются только на устройстве — маркер останется и
+ * сработает, если пользователь позже войдёт в аккаунт.
+ */
+export async function restoreFromBackup(backup: ParsedBackup): Promise<RestoreOutcome> {
+  if (restoring) throw new Error('Восстановление уже выполняется.');
+  const current = ctx;
+  if (sync.user && !current) {
+    throw new Error('Синхронизация ещё запускается. Подождите несколько секунд и повторите.');
+  }
+  if (current && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(
+      'Нет сети. Сначала восстановите соединение: при включённой синхронизации облачную копию нельзя заменить офлайн.'
+    );
+  }
+
+  restoring = true;
+  if (debounce !== null) {
+    clearTimeout(debounce);
+    debounce = null;
+  }
+
+  let markerSet = false;
+  let restored: RestoreResult | null = null;
+  try {
+    if (current) {
+      await waitForSyncIdle();
+      await runCycle('restore-pre');
+      if (ctx !== current) {
+        throw new Error('Аккаунт изменился во время синхронизации. Повторите восстановление.');
+      }
+      if (sync.error) {
+        throw new Error(`Не удалось синхронизироваться перед заменой: ${sync.error}`);
+      }
+      if (sync.status === 'offline') {
+        throw new Error('Нет сети. При включённой синхронизации облачную копию нельзя заменить офлайн.');
+      }
+      if (sync.status !== 'idle') {
+        throw new Error('Синхронизация не завершилась. Дождитесь её окончания и повторите.');
+      }
+      if (sync.pending > 0) {
+        throw new Error(
+          `Перед заменой осталось отправить ${sync.pending} записей. Синхронизируйтесь ещё раз.`
+        );
+      }
+    }
+
+    // Маркер ставим до записи: если вкладка закроется между транзакцией и
+    // отправкой, следующий запуск всё равно сначала протолкнёт новую копию.
+    await setKv(RESTORE_PENDING_KEY, true);
+    markerSet = true;
+    restored = await applyBackup(backup);
+
+    if (!current) {
+      return { restore: restored, cloud: 'local', cloudError: '' };
+    }
+    if (ctx !== current) {
+      return {
+        restore: restored,
+        cloud: 'pending',
+        cloudError: 'Аккаунт изменился во время восстановления.'
+      };
+    }
+
+    sync.status = 'syncing';
+    try {
+      await pushUntilClean(current);
+      await db.kv.delete(RESTORE_PENDING_KEY);
+      markerSet = false;
+      sync.pending = 0;
+      sync.lastSyncAt = Date.now();
+      sync.status = 'idle';
+      // Метка последней синхронизации не влияет на саму отправку.
+      await setKv(LAST_KEY, sync.lastSyncAt).catch(() => undefined);
+      return { restore: restored, cloud: 'pushed', cloudError: '' };
+    } catch (e) {
+      // Локальная замена уже состоялась. Не откатываем её из-за сети:
+      // маркер останется, и следующая синхронизация дошлёт остаток.
+      const info = reportError(e, 'push');
+      try {
+        sync.pending = await countPending();
+      } catch {
+        /* счётчик не критичен для сообщения */
+      }
+      return { restore: restored, cloud: 'pending', cloudError: info.message };
+    }
+  } catch (e) {
+    // Если запись не началась, маркер не должен заставлять будущий цикл
+    // делать push-only. Если замена уже прошла, маркер намеренно остаётся.
+    if (markerSet && !restored) {
+      await db.kv.delete(RESTORE_PENDING_KEY).catch(() => undefined);
+    }
+    throw e;
+  } finally {
+    restoring = false;
+    if (debounce !== null) {
+      clearTimeout(debounce);
+      debounce = null;
+    }
+    scheduleSync(1000);
+  }
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   validTime
 } from '../utils/planner';
 import { DEFAULT_REMINDERS, type ReminderSettings } from '../utils/reminders';
+import { SCHEMA_VERSION } from './schema';
 import {
   SEED_CATEGORIES,
   normalizeAccount,
@@ -394,8 +395,8 @@ export interface KvRow {
 
 export const DEFAULT_PROFILE: Profile = { goals: [], interests: [], updatedAt: 0 };
 
-/** Версия схемы; растёт вместе с миграциями в StudyDB. */
-export const SCHEMA_VERSION = 7;
+/** Версия схемы живёт в `schema.ts`, чтобы её читали и тесты копии. */
+export { SCHEMA_VERSION };
 
 function backfillV2(row: { createdAt?: number; updatedAt?: number; dirty?: DirtyFlag }, stamp: number): void {
   row.updatedAt = row.updatedAt ?? row.createdAt ?? stamp;

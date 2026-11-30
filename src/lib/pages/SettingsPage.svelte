@@ -2,7 +2,7 @@
   import { getBalance, listModels, ApiError } from '../api/deepseek';
   import { connectionOf, type ConnMode } from '../api/conn';
   import { webToolsSupported } from '../api/agent';
-  import { db, wipeAll, type Effort, type Level, type ThemeMode } from '../db/db';
+  import { db, wipeAll, SCHEMA_VERSION, type Effort, type Level, type ThemeMode } from '../db/db';
   import {
     disableReminders,
     enableReminders,
@@ -29,6 +29,7 @@
     type ImportResult
   } from '../sync/import-assistant';
   import { NO_DATE_PROJECT } from '../utils/assistant-backup';
+  import type { ParsedBackup } from '../utils/backup';
   import { formatDate } from '../utils/format';
   import {
     REMINDER_LEADS,
@@ -242,6 +243,14 @@
   let assistantChat = $state(true);
   let assistantHealth = $state(true);
   let assistantNoDate = $state(true);
+
+  /** Восстановление копии с заменой: сначала только предпросмотр. */
+  // Копия может содержать тысячи строк: глубокий proxy здесь не нужен,
+  // достаточно реакции на замену самого объекта.
+  let restoreParsed = $state.raw<ParsedBackup | null>(null);
+  let restoreBusy = $state(false);
+  let restoreMessage = $state('');
+  let restoreFailed = $state(false);
 
   const loadEngine = () => import('../sync/engine');
 
@@ -458,8 +467,11 @@
   }
 
   async function exportData(): Promise<void> {
+    // В kv лежат ключи API, токен прокси и настройки устройства. В копию
+    // попадает только профиль — остальное привязано к этому браузеру.
+    const kv = (await db.kv.toArray()).filter((row) => row.key === 'profile');
     const payload = {
-      version: 7,
+      version: SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
       topics: await db.topics.toArray(),
       plans: await db.plans.toArray(),
@@ -479,7 +491,7 @@
       snapshots: await db.snapshots.toArray(),
       healthDays: await db.healthDays.toArray(),
       healthMeds: await db.healthMeds.toArray(),
-      kv: await db.kv.toArray(),
+      kv,
       tombstones: await db.tombstones.toArray()
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -538,7 +550,7 @@
           if (Array.isArray(json.plans)) await db.plans.bulkPut(normalizeRows(json.plans));
           if (Array.isArray(json.messages)) await db.messages.bulkPut(normalizeRows(json.messages));
           if (Array.isArray(json.notes)) await db.notes.bulkPut(normalizeRows(json.notes));
-          if (Array.isArray(json.memory)) await db.memory.bulkPut(json.memory as never[]);
+          if (Array.isArray(json.memory)) await db.memory.bulkPut(normalizeRows(json.memory));
           if (Array.isArray(json.events)) await db.events.bulkPut(normalizeRows(json.events));
           if (Array.isArray(json.tasks)) await db.tasks.bulkPut(normalizeRows(json.tasks));
           if (Array.isArray(json.projects)) await db.projects.bulkPut(normalizeRows(json.projects));
@@ -567,10 +579,12 @@
             await db.healthMeds.bulkPut(normalizeRows(json.healthMeds));
           }
           if (Array.isArray(json.kv)) {
-            const rows = (json.kv as Array<Record<string, unknown>>).map((row) =>
-              row.key === 'profile' ? { ...row, dirty: 1 } : row
+            // Из старой копии берём только профиль: ключи API и настройки
+            // устройства не должны перезаписывать текущий браузер.
+            const profileRow = (json.kv as Array<Record<string, unknown>>).find(
+              (row) => row?.key === 'profile'
             );
-            await db.kv.bulkPut(rows as never[]);
+            if (profileRow) await db.kv.put({ ...profileRow, dirty: 1 } as never);
           }
           if (Array.isArray(json.tombstones)) {
             await db.tombstones.bulkPut(normalizeRows(json.tombstones));
@@ -578,10 +592,106 @@
         }
       );
       toasts.success('Данные импортированы. Обновите страницу.');
-    } catch {
-      toasts.error('Не удалось прочитать файл резервной копии');
+    } catch (err) {
+      toasts.error(
+        err instanceof SyntaxError
+          ? 'Не удалось прочитать файл: это не корректный JSON.'
+          : `Не удалось импортировать данные: ${errorText(err)}`
+      );
     } finally {
       input.value = '';
+    }
+  }
+
+  /** Первый шаг восстановления: читаем файл и показываем, что именно заменим. */
+  async function previewRestore(e: Event): Promise<void> {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    restoreBusy = true;
+    restoreFailed = false;
+    restoreMessage = '';
+    restoreParsed = null;
+    try {
+      const raw = await file.text();
+      const { parseBackup, summarizeBackup } = await import('../utils/backup');
+      const parsed = parseBackup(raw);
+      restoreParsed = parsed;
+      let cloud =
+        'Вход не выполнен: данные заменятся только в этом браузере; при будущем входе копия уйдёт в аккаунт.';
+      if (sync.user) {
+        cloud =
+          navigator.onLine === false
+            ? 'Вы вошли в аккаунт, но сети нет: восстановление будет отклонено, пока соединение не вернётся.'
+            : 'Вы вошли в аккаунт: сначала приложение синхронизируется, затем заменит и облачную копию.';
+      }
+      restoreMessage = `Файл «${file.name}».\n${summarizeBackup(parsed)}\n${cloud}`;
+    } catch (err) {
+      restoreFailed = true;
+      restoreMessage = errorText(err);
+      toasts.error('Копию не удалось проверить');
+    } finally {
+      restoreBusy = false;
+      input.value = '';
+    }
+  }
+
+  function cancelRestore(): void {
+    restoreParsed = null;
+    restoreFailed = false;
+    restoreMessage = 'Восстановление отменено: в базе ничего не изменилось.';
+  }
+
+  /** Второй шаг: замена всех данных после явного подтверждения. */
+  async function confirmRestore(): Promise<void> {
+    const backup = restoreParsed;
+    if (!backup || restoreBusy) return;
+    if (sync.user && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      restoreFailed = true;
+      restoreMessage =
+        'Нет сети. При включённой синхронизации облачную копию нельзя заменить офлайн — восстановите соединение.';
+      return;
+    }
+    const cloudText = sync.user
+      ? 'Копия в Firebase тоже будет заменена, остальные устройства получат её при синхронизации.'
+      : 'Данные заменятся только в этом браузере; при будущем входе восстановленная копия уйдёт в аккаунт.';
+    if (
+      !confirm(
+        `Заменить ВСЕ данные приложения содержимым копии? ${cloudText} Отменить это будет нельзя.`
+      )
+    ) {
+      return;
+    }
+
+    restoreBusy = true;
+    restoreFailed = false;
+    restoreMessage = 'Синхронизируюсь и заменяю данные…';
+    try {
+      const { restoreFromBackup } = await loadEngine();
+      const outcome = await restoreFromBackup(backup);
+      if (outcome.cloud === 'pending') {
+        // Замена уже состоялась: повторное нажатие не должно запускать её снова.
+        restoreParsed = null;
+        restoreFailed = true;
+        restoreMessage =
+          `Данные на устройстве заменены, но отправить копию в облако сразу не удалось: ` +
+          `${outcome.cloudError} Следующая синхронизация сначала отправит новую копию и только потом ` +
+          'прочитает облако. Перезагрузите страницу, чтобы увидеть новые данные.';
+        return;
+      }
+      toasts.success(
+        outcome.cloud === 'pushed'
+          ? 'Данные восстановлены на устройстве и в облаке'
+          : 'Данные восстановлены на устройстве'
+      );
+      location.hash = '/';
+      location.reload();
+    } catch (err) {
+      restoreFailed = true;
+      restoreMessage = errorText(err);
+      toasts.error('Восстановление не выполнено');
+    } finally {
+      restoreBusy = false;
     }
   }
 
@@ -1218,13 +1328,44 @@
   <section class="card col">
     <h2>Данные</h2>
     <div class="row wrap">
-      <button class="btn btn-sm" onclick={exportData}>Экспорт в JSON</button>
+      <button class="btn btn-sm" onclick={exportData} disabled={restoreBusy}>Экспорт в JSON</button>
       <label class="btn btn-sm" style="margin: 0">
-        Импорт
-        <input type="file" accept="application/json" onchange={importData} style="display: none" />
+        Добавить из JSON
+        <input
+          type="file"
+          accept="application/json,.json"
+          onchange={importData}
+          disabled={restoreBusy}
+          style="display: none"
+        />
       </label>
-      <button class="btn btn-sm btn-danger" onclick={wipe}>Удалить всё</button>
+      <label class="btn btn-sm" style="margin: 0">
+        {restoreBusy ? (restoreParsed ? 'Восстанавливаю…' : 'Проверяю копию…') : 'Восстановить из копии'}
+        <input
+          type="file"
+          accept="application/json,.json"
+          onchange={previewRestore}
+          disabled={restoreBusy}
+          style="display: none"
+        />
+      </label>
+      <button class="btn btn-sm btn-danger" onclick={wipe} disabled={restoreBusy}>Удалить всё</button>
+      {#if restoreParsed}
+        <button class="btn btn-primary btn-sm" onclick={confirmRestore} disabled={restoreBusy}>
+          {restoreBusy ? 'Восстанавливаю…' : 'Заменить все данные'}
+        </button>
+        <button class="btn btn-sm" onclick={cancelRestore} disabled={restoreBusy}>Отмена</button>
+      {/if}
     </div>
+    {#if restoreMessage}
+      <div class={restoreFailed ? 'err' : 'restore-preview'}>{restoreMessage}</div>
+    {/if}
+    <p class="mute tiny">
+      «Добавить из JSON» сливает копию с текущей базой и ничего не удаляет. «Восстановить из копии»
+      сначала показывает предпросмотр, а затем полностью заменяет данные — лишние записи исчезнут
+      на этом устройстве и (при входе в аккаунт) в облаке. Настройки устройства (ключ API, прокси,
+      тема) не входят в копию и не меняются.
+    </p>
     <p class="mute tiny">
       Темы, планы, чаты и конспекты лежат в IndexedDB браузера. С включённой синхронизацией копия
       хранится в вашем аккаунте Firebase и подтягивается на другие устройства.
@@ -1272,11 +1413,19 @@
   }
 
   .err,
-  .ok {
+  .ok,
+  .restore-preview {
     border-radius: var(--radius-s);
     padding: 8px 12px;
     font-size: 0.86rem;
     white-space: pre-wrap;
+  }
+
+  /* Предпросмотр восстановления — нейтральный, это ещё не результат. */
+  .restore-preview {
+    background: color-mix(in srgb, var(--text-dim) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--text-dim) 25%, transparent);
+    color: var(--text-dim);
   }
 
   .err {
