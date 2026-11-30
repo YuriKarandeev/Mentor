@@ -199,10 +199,9 @@ npm.cmd run vapid:keys        # печатает VAPID_PUBLIC_KEY и VAPID_PRIVA
 GitHub отключает scheduled workflow после 60 дней без активности в репозитории — тогда его
 надо включить заново кнопкой **Enable workflow** на странице Actions.
 
-> **Известный дефект.** Плановые напоминания сейчас не приходят, хотя «Проверить доставку»
-> отвечает успехом: тест идёт отдельной ветвью и не зависит от плана в облаке. Симптом,
-> что уже проверено и где искать причину — [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md),
-> запись **PUSH-1**.
+> **История.** Плановые напоминания не приходили из-за трёх причин; дефект **PUSH-1**
+> закрыт 28.11.2026. Что было проверено и как исправлено —
+> [`docs/KNOWN-ISSUES.md`](docs/KNOWN-ISSUES.md).
 
 ## Публикация на GitHub Pages
 
@@ -243,7 +242,8 @@ src/
   App.svelte               каркас: сайдбар (≥900px) и нижняя навигация
   app.css                  токены темы, кнопки, карточки, стили markdown
   lib/
-    router.svelte.ts       hash-роутер (#/topics, #/topic/<id>/<tab>, #/calendar, #/tasks, #/projects/<id>, #/assistant, #/library, #/settings)
+    router.svelte.ts       hash-роутер (#/topics, #/topic/<id>/<tab>, #/calendar, #/tasks, #/health,
+                           #/projects/<id>, #/budget/<tab>, #/assistant, #/library, #/more, #/settings)
     theme.ts               применение темы (dark/light/system)
     api/
       conn.ts              выбор соединения: прямой ключ (api.deepseek.com) или прокси
@@ -259,9 +259,11 @@ src/
       project-tools.ts     инструмент помощника project_actions (проекты и карточки)
       project-actions.ts   разбор действий project.* / card.* и обратный набор
       types.ts             типы ответов API
-    db/db.ts               Dexie v6: topics, plans, messages, notes, memory, events, tasks, projects, projectCards,
-                           счета и бюджет, kv, tombstones (+ updatedAt/dirty)
-    utils/                 ids, format, markdown, plain (снимает прокси $state перед записью в IndexedDB),
+    db/db.ts               Dexie v7: topics, plans, messages, notes, memory, events, tasks, projects, projectCards,
+                           healthDays, healthMeds, счета и бюджет, kv, tombstones (+ updatedAt/dirty)
+    utils/                 assistant-backup (разбор копии «Ассистента»), budget (деньги и сводки),
+                           health (дни и лекарства), ids, format, markdown,
+                           money (формат сумм), plain (снимает прокси $state перед записью в IndexedDB),
                            plan-note (связка «пункт плана ↔ заметка-конспект» по тегу),
                            planner (даты и время событий), tasks (дни недели и отметки дел),
                            projects (колонки канбана, порядок карточек и прогресс доски),
@@ -271,8 +273,10 @@ src/
     push/client.ts         Web Push: подписка браузера, план в Firestore, статус для настроек
     stores/                settings, profile, toast (runes; данные — в IndexedDB, kv)
     components/            Markdown, MessageBubble, Composer, PlanView, ItemSummary, NoteCard, Toasts,
-                           EventEditor (событие), TaskEditor (дело), ProjectEditor (проект), CardEditor (карточка)
-    pages/                 Topics, NewTopic, Topic, Library, Settings, Calendar, Tasks, Projects, Assistant
+                           EventEditor (событие), TaskEditor (дело), ProjectEditor (проект),
+                           CardEditor (карточка), HealthMedEditor (лекарство)
+    pages/                 Topics, NewTopic, Topic, Library, Settings, Calendar, Tasks, Health, Projects,
+                           Budget, More, Assistant
 worker/                    Cloudflare Worker — необязательный прокси DeepSeek
   deepseek-proxy.js        роуты /api/* и диагностика стрима
 _push/                     отправитель push-напоминаний для GitHub Actions
@@ -284,8 +288,11 @@ firestore.rules            правила доступа к данным пол�
 scripts/gen-icons.mjs      генератор PNG-иконок (zlib, без зависимостей)
 scripts/test-sync.mjs      проверки логики синхронизации без Firebase
 scripts/test-conn.mjs      прямой режим и прокси: пути, заголовки, сторож стрима
+scripts/test-stream.mjs    объяснения сбоев стрима и разбор ошибок SSE
 scripts/test-plan-note.mjs связка «пункт плана ↔ конспект» и промпт конспекта
 scripts/test-planner.mjs   календарь: даты, действия помощника, промпт, импорт «Ассистента»
+scripts/test-health.mjs    здоровье: состояния, слоты, лекарства, календарная сетка
+scripts/test-budget.mjs    бюджет: деньги, месяцы, остатки, поток, конверты, обязательства
 scripts/report-assistant-backup.mjs  инвентарь копии «Ассистента» без записи (`npm run report:assistant`)
 scripts/test-tasks.mjs     дела: дни недели, отметки по дням, действия task.*
 scripts/test-projects.mjs  проекты: колонки канбана, порядок карточек, прогресс, обмен с облаком
@@ -296,7 +303,8 @@ scripts/gen-vapid-keys.mjs генерация пары VAPID для напоми
 
 ## Данные и приватность
 
-- Всё содержимое (темы, планы, сообщения, заметки, память, профиль, события, дела, проекты) хранится в IndexedDB браузера.
+- Всё содержимое (темы, планы, сообщения, заметки, память, профиль, события, дела, проекты,
+  здоровье и бюджет) хранится в IndexedDB браузера.
 - Без входа в аккаунт данные никуда не отправляются, кроме запросов к модели.
 - Со входом через Google копия перечисленных данных лежит в вашем проекте Firebase (`users/<uid>/…`),
   доступ — только владельцу по правилам [`firestore.rules`](firestore.rules).
