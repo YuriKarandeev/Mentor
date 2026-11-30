@@ -16,6 +16,7 @@ const check = (ok, message) => {
 
 const schema = await import(pathToFileURL(path.resolve('src/lib/db/schema.ts')).href);
 const backup = await import(pathToFileURL(path.resolve('src/lib/utils/backup.ts')).href);
+const apply = await import(pathToFileURL(path.resolve('src/lib/utils/backup-apply.ts')).href);
 
 /** Минимальная валидная копия выбранной версии: все существовавшие разделы пусты. */
 function makeBackup(version = schema.SCHEMA_VERSION) {
@@ -212,6 +213,122 @@ const profileGone = backup.buildRestorePlan(
   4000
 );
 check(profileGone.tombstones.some((row) => row.id === 'profile:main'), 'надгробие профиля нужно даже без локального профиля');
+
+/* ---------- применение плана к хранилищу ---------- */
+
+/** Хранилище в памяти: повторяет ровно те операции, которые нужны плану. */
+class MemoryTarget {
+  constructor({ ids = {}, tombstones = [], kv = {} } = {}) {
+    this.tables = {};
+    for (const [name, list] of Object.entries(ids)) {
+      this.tables[name] = new Map(list.map((id) => [id, { id }]));
+    }
+    this.tombstones = tombstones.map((row) => ({ ...row }));
+    this.kv = { ...kv };
+    this.replaced = [];
+  }
+
+  async listIds(name) {
+    return [...(this.tables[name]?.keys() ?? [])];
+  }
+
+  async listTombstones() {
+    return this.tombstones.map((row) => ({ type: row.type, refId: row.refId }));
+  }
+
+  async replaceTable(name, rows) {
+    this.replaced.push(name);
+    this.tables[name] = new Map(rows.map((row) => [String(row.id), row]));
+  }
+
+  async writeProfile(value) {
+    this.kv.profile = value;
+  }
+
+  async deleteProfile() {
+    delete this.kv.profile;
+  }
+
+  async deleteTombstones(types) {
+    const managed = new Set(types);
+    this.tombstones = this.tombstones.filter((row) => !managed.has(row.type));
+  }
+
+  async writeTombstones(rows) {
+    for (const row of rows) this.tombstones.push({ ...row });
+  }
+}
+
+const liveTarget = new MemoryTarget({
+  ids: { topics: ['t1', 't3'], plans: ['p1'], memory: [] },
+  tombstones: [
+    { type: 'topic', refId: 't2' },
+    { type: 'plan', refId: 'p2' },
+    { type: 'healthDay', refId: '2026-11-01' }
+  ],
+  kv: { profile: { name: 'Старый' }, deepseekKey: 'secret', theme: 'dark' }
+});
+const applied = await apply.applyRestorePlan(parsedPlan, liveTarget, 5000);
+
+check(
+  [...liveTarget.tables.topics.keys()].join() === 't1,t2',
+  'применение: лишняя тема исчезла, строки копии записаны'
+);
+check(liveTarget.tables.plans.size === 1 && liveTarget.tables.memory.size === 1, 'применение: остальные разделы заменены');
+check(
+  liveTarget.kv.deepseekKey === 'secret' && liveTarget.kv.theme === 'dark',
+  'применение: ключ API и тема оформления не тронуты'
+);
+check(
+  liveTarget.kv.profile?.name === 'Ученик' && liveTarget.kv.profile.updatedAt === 5000,
+  'применение: профиль из копии записан с меткой восстановления'
+);
+const sentTomb = liveTarget.tombstones.find((row) => row.id === 'topic:t3');
+check(Boolean(sentTomb) && sentTomb.dirty === 1 && sentTomb.deletedAt === 5000, 'применение: удаление уходит с меткой времени');
+check(
+  liveTarget.tombstones.some((row) => row.type === 'healthDay' && row.refId === '2026-11-01'),
+  'применение: чужие надгробия управляемых разделов сохраняются'
+);
+check(
+  !liveTarget.tombstones.some((row) => row.id === 'topic:t2'),
+  'применение: надгробие восстановленной записи снимается'
+);
+check(applied.rows === 4, 'применение: в отчёте верное число строк');
+check(applied.tombstones === 4, 'применение: в отчёте верное число надгробий');
+check(applied.profile === 'replaced', 'применение: профиль заменён');
+check(applied.tables.includes('topics') && applied.tables.includes('healthMeds'), 'применение: заменены все управляемые разделы');
+
+const emptyProfileTarget = new MemoryTarget({
+  kv: { profile: { name: 'Старый' }, deepseekKey: 'secret' }
+});
+const removedResult = await apply.applyRestorePlan(removedProfile, emptyProfileTarget, 6000);
+check(!('profile' in emptyProfileTarget.kv), 'применение: пустой kv удаляет профиль');
+check(emptyProfileTarget.kv.deepseekKey === 'secret', 'применение: удаление профиля не трогает ключ API');
+check(removedResult.profile === 'removed', 'применение: отчёт говорит об удалении профиля');
+check(
+  emptyProfileTarget.tombstones.some((row) => row.id === 'profile:main'),
+  'применение: удаление профиля отправляется надгробием'
+);
+
+const oldTarget = new MemoryTarget({
+  ids: { topics: ['live'], healthDays: ['2026-11-30'] },
+  tombstones: [
+    { type: 'healthDay', refId: '2026-11-30' },
+    { type: 'profile', refId: 'main' }
+  ],
+  kv: { profile: { name: 'Локальный' }, deepseekKey: 'secret' }
+});
+const oldResult = await apply.applyRestorePlan(old, oldTarget, 7000);
+check(oldTarget.replaced.includes('topics'), 'старая копия: управляемые разделы заменяются');
+check(!oldTarget.replaced.includes('healthDays'), 'старая копия: здоровье не переписывается');
+check(oldTarget.tables.healthDays.has('2026-11-30'), 'старая копия: дни здоровья остались на месте');
+check(
+  oldTarget.tombstones.some((row) => row.type === 'healthDay' && row.refId === '2026-11-30'),
+  'старая копия: надгробия здоровья не стираются'
+);
+check(oldTarget.kv.profile?.name === 'Локальный', 'старая копия: профиль не тронут');
+check(oldResult.profile === 'kept', 'старая копия: отчёт говорит, что профиль сохранён');
+check(oldResult.preserved.includes('healthDays'), 'старая копия: здоровье попало в сохранённые разделы');
 
 if (failures.length > 0) {
   console.error(`\n${failures.length} из ${total.value} проверок не прошли:`);

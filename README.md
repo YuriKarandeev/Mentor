@@ -103,7 +103,7 @@ npm run test:conn  # прямой режим и прокси: пути, заго
 npm run test:plan  # связка «пункт плана ↔ конспект» и промпт конспекта
 npm run test:planner # календарь, действия помощника, промпт и импорт «Ассистента»
 npm run test:health # здоровье: состояния, слоты, лекарства и календарь
-npm run test:backup # копия: разбор JSON, ошибки файла и план полной замены
+npm run test:backup # копия: разбор JSON, ошибки файла, план полной замены и его применение
 npm run test:tasks  # дела: дни недели, отметки по дням, действия task.* и промпт
 npm run test:projects # проекты: колонки, порядок, прогресс, действия project.*/card.* и промпт
 npm run test:budget # бюджет: деньги в копейках, остатки, конверты, обязательства, капитал
@@ -264,8 +264,9 @@ src/
     db/schema.ts           версия схемы и состав резервной копии (таблицы, версии, типы надгробий)
     db/db.ts               Dexie v7: topics, plans, messages, notes, memory, events, tasks, projects, projectCards,
                            healthDays, healthMeds, счета и бюджет, kv, tombstones (+ updatedAt/dirty)
-    db/restore.ts          атомарная замена базы копией: строки, профиль, надгробия
+    db/restore.ts          атомарная замена базы копией: адаптер Dexie поверх плана
     utils/                 assistant-backup (разбор копии «Ассистента»), backup (разбор JSON и план замены),
+                           backup-apply (применение плана к хранилищу — без Dexie),
                            budget (деньги и сводки),
                            health (дни и лекарства), ids, format, markdown,
                            money (формат сумм), plain (снимает прокси $state перед записью в IndexedDB),
@@ -297,7 +298,7 @@ scripts/test-stream.mjs    объяснения сбоев стрима и ра�
 scripts/test-plan-note.mjs связка «пункт плана ↔ конспект» и промпт конспекта
 scripts/test-planner.mjs   календарь: даты, действия помощника, промпт, импорт «Ассистента»
 scripts/test-health.mjs    здоровье: состояния, слоты, лекарства, календарная сетка
-scripts/test-backup.mjs    копия: разбор JSON, ошибки файла, план полной замены
+scripts/test-backup.mjs    копия: разбор JSON, ошибки файла, план полной замены и его применение
 scripts/test-budget.mjs    бюджет: деньги, месяцы, остатки, поток, конверты, обязательства
 scripts/report-assistant-backup.mjs  инвентарь копии «Ассистента» без записи (`npm run report:assistant`)
 scripts/test-tasks.mjs     дела: дни недели, отметки по дням, действия task.*
