@@ -38,6 +38,34 @@ export const PROJECT_STATUS_LABELS = {
   done: 'завершён'
 } as const;
 
+/** Подвкладки раздела «Проекты». Порядок массива — порядок кнопок. */
+export type ProjectTab = 'active' | 'done';
+
+export const PROJECT_TABS: ProjectTab[] = ['active', 'done'];
+
+export const PROJECT_TAB_LABELS: Record<ProjectTab, string> = {
+  active: 'В работе',
+  done: 'Завершённые'
+};
+
+/** Проект завершён — он живёт на подвкладке «Завершённые», а не в общем списке. */
+export function isFinished(project: { status: string }): boolean {
+  return project.status === 'done';
+}
+
+/** Подвкладка проекта: завершённые отдельно, активные и пауза — вместе. */
+export function projectTab(project: { status: string }): ProjectTab {
+  return isFinished(project) ? 'done' : 'active';
+}
+
+/**
+ * Проекты выбранной подвкладки в исходном (уже отсортированном) порядке.
+ * Новый массив: исходный список и порядок в нём не меняются.
+ */
+export function projectsOnTab<T extends { status: string }>(projects: T[], tab: ProjectTab): T[] {
+  return projects.filter((project) => projectTab(project) === tab);
+}
+
 export function normalizeColumn(value: unknown): CardColumn {
   return value === 'doing' || value === 'done' ? value : 'todo';
 }

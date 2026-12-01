@@ -26,18 +26,23 @@ const model = await load('src/lib/sync/model.ts');
 const {
   CARD_COLUMNS,
   COLUMN_LABELS,
+  PROJECT_TABS,
+  PROJECT_TAB_LABELS,
   boardOf,
   boardProgress,
   cardsIn,
   compareCards,
   compareProjects,
   dueLabel,
+  isFinished,
   nextOrder,
   normalizeColumn,
   normalizeOrder,
   planMove,
   planShift,
   projectSpan,
+  projectsOnTab,
+  projectTab,
   spanLabel
 } = util;
 
@@ -105,6 +110,38 @@ check(compareProjects(project('A', 'active', ''), project('B', 'active', '')) < 
 
 check(dueLabel('2026-12-01') === 'до 01.12.2026', 'подпись срока читается по-русски');
 check(dueLabel('') === '', 'без срока подписи нет');
+
+/* ---------- подвкладки: текущие и завершённые ---------- */
+
+check(PROJECT_TABS.join() === 'active,done', 'подвкладки идут в порядке «В работе», «Завершённые»');
+check(PROJECT_TAB_LABELS.done === 'Завершённые', 'подпись подвкладки завершённых проектов');
+check(isFinished({ status: 'done' }) && !isFinished({ status: 'active' }), 'завершённый проект распознаётся по статусу');
+check(projectTab({ status: 'done' }) === 'done', 'завершённый проект попадает на подвкладку «Завершённые»');
+check(
+  projectTab({ status: 'active' }) === 'active' && projectTab({ status: 'paused' }) === 'active',
+  'активный проект и пауза остаются на подвкладке «В работе»'
+);
+check(projectTab({ status: 'мусор' }) === 'active', 'неизвестный статус не уводит проект в завершённые');
+
+const projectsByStatus = [
+  { id: 'a', status: 'active' },
+  { id: 'b', status: 'done' },
+  { id: 'c', status: 'paused' },
+  { id: 'd', status: 'done' }
+];
+check(
+  projectsOnTab(projectsByStatus, 'done').map((item) => item.id).join() === 'b,d',
+  'на подвкладке «Завершённые» только проекты со статусом «завершён»'
+);
+check(
+  projectsOnTab(projectsByStatus, 'active').map((item) => item.id).join() === 'a,c',
+  'на подвкладке «В работе» активные проекты и пауза'
+);
+check(
+  projectsOnTab(projectsByStatus, 'done') !== projectsByStatus && projectsByStatus.length === 4,
+  'фильтр подвкладки не меняет исходный список проектов'
+);
+check(projectsOnTab([], 'done').length === 0, 'пустой список даёт пустую подвкладку');
 
 const datedSpan = projectSpan(
   { startDate: '2026-03-01', dueDate: '2026-04-30', createdAt: 1 },

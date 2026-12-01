@@ -24,12 +24,17 @@
     COLUMN_HINTS,
     COLUMN_LABELS,
     PROJECT_STATUS_LABELS,
+    PROJECT_TABS,
+    PROJECT_TAB_LABELS,
     boardOf,
     boardProgress,
     dueLabel,
     projectSpan,
+    projectTab,
+    projectsOnTab,
     spanLabel,
-    type CardColumn
+    type CardColumn,
+    type ProjectTab
   } from '../utils/projects';
 
   let { id = '' }: { id?: string } = $props();
@@ -37,6 +42,8 @@
   let projects = $state<Project[]>([]);
   let cards = $state<ProjectCard[]>([]);
   let loading = $state(true);
+  /** Выбранная подвкладка: завершённые проекты живут отдельно от текущих. */
+  let tab = $state<ProjectTab>('active');
 
   let projectOpen = $state(false);
   let editingProject = $state<Project | null>(null);
@@ -46,8 +53,22 @@
 
   const EMPTY_BOARD: Record<CardColumn, ProjectCard[]> = { todo: [], doing: [], done: [] };
 
-  /** Проект из адреса; если id пуст или устарел — первый в списке. */
-  const current = $derived(projects.find((project) => project.id === id) ?? projects[0] ?? null);
+  /** Проекты подвкладок: завершённые отдельно, активные и пауза — вместе. */
+  const activeProjects = $derived(projectsOnTab(projects, 'active'));
+  const finishedProjects = $derived(projectsOnTab(projects, 'done'));
+
+  /** Подвкладка проекта из адреса: ссылка на завершённый проект открывает «Завершённые». */
+  const tabOfId = $derived.by<ProjectTab | null>(() => {
+    const target = projects.find((project) => project.id === id);
+    return target ? projectTab(target) : null;
+  });
+
+  /** Адрес главнее ручного выбора: он всегда указывает на проект своей подвкладки. */
+  const shownTab = $derived(tabOfId ?? tab);
+  const visible = $derived(shownTab === 'done' ? finishedProjects : activeProjects);
+
+  /** Проект из адреса; если он вне видимой подвкладки или id устарел — первый из списка. */
+  const current = $derived(visible.find((project) => project.id === id) ?? visible[0] ?? null);
   const currentCards = $derived(current ? cards.filter((card) => card.projectId === current.id) : []);
   const board = $derived(current ? boardOf(cards, current.id) : EMPTY_BOARD);
   const progress = $derived(boardProgress(currentCards));
@@ -88,6 +109,24 @@
 
   function select(project: Project): void {
     router.go(`/projects/${encodeURIComponent(project.id)}`);
+  }
+
+  /**
+   * Переключение подвкладки: выбор переезжает на первый проект нового набора,
+   * иначе адрес остался бы на проекте прежней подвкладки и вернул бы её назад.
+   * Пустая подвкладка уводит на общий адрес раздела, подвкладка при этом остаётся.
+   */
+  function selectTab(next: ProjectTab): void {
+    if (next === shownTab) return;
+    tab = next;
+    const first = (next === 'done' ? finishedProjects : activeProjects)[0];
+    router.go(first ? `/projects/${encodeURIComponent(first.id)}` : '/projects');
+  }
+
+  /** Общий список без выбранного проекта: подвкладка сохраняется. */
+  function backToList(): void {
+    tab = shownTab;
+    router.go('/projects');
   }
 
   function openNewProject(): void {
@@ -140,8 +179,8 @@
       projectOpen = false;
       editingProject = null;
       await load();
-      // Удалённый проект больше не открыть — уводим на общий список.
-      if (gone === id) router.go('/projects');
+      // Удалённый проект больше не открыть — уводим на общий список той же подвкладки.
+      if (gone === id) backToList();
       toasts.success('Проект удалён');
     } catch (e) {
       toasts.error(e instanceof Error ? e.message : String(e));
@@ -230,14 +269,31 @@
     <div>
       <h1>Проекты</h1>
       <p class="muted small">
-        Канбан-доски: карточки по колонкам, порядок, сроки и прогресс. Раздел синхронизируется
-        вместе с остальными данными.
+        Канбан-доски: карточки по колонкам, порядок, сроки и прогресс. Проекты со статусом
+        «завершён» переезжают на подвкладку «Завершённые». Раздел синхронизируется вместе с
+        остальными данными.
       </p>
     </div>
     <div class="row wrap" style="gap: 8px">
       <button class="btn btn-primary" onclick={openNewProject}>+ Проект</button>
     </div>
   </header>
+
+  <div class="tabs" role="tablist" aria-label="Проекты">
+    {#each PROJECT_TABS as item (item)}
+      {@const count = item === 'done' ? finishedProjects.length : activeProjects.length}
+      <button
+        class="tab-btn"
+        class:on={shownTab === item}
+        role="tab"
+        aria-selected={shownTab === item}
+        onclick={() => selectTab(item)}
+      >
+        {PROJECT_TAB_LABELS[item]}
+        <span class="tab-count">{count}</span>
+      </button>
+    {/each}
+  </div>
 
   {#if loading}
     <p class="mute small">Загрузка…</p>
@@ -253,11 +309,16 @@
     <div class="layout">
       <aside class="card list-card">
         <div class="row-between">
-          <strong>Проекты</strong>
-          <span class="mute tiny">{projects.length}</span>
+          <strong>{PROJECT_TAB_LABELS[shownTab]}</strong>
+          <span class="mute tiny">{visible.length}</span>
         </div>
+        {#if visible.length === 0}
+          <p class="mute tiny empty">
+            {shownTab === 'done' ? 'Завершённых проектов нет' : 'Проектов в работе нет'}
+          </p>
+        {/if}
         <ul class="projects" bind:this={strip}>
-          {#each projects as project (project.id)}
+          {#each visible as project (project.id)}
             {@const own = cards.filter((card) => card.projectId === project.id)}
             {@const stats = boardProgress(own)}
             {@const span = projectSpan(project, own)}
@@ -383,6 +444,20 @@
             {/each}
           </div>
         </section>
+      {:else}
+        <div class="card empty-card">
+          <strong>
+            {shownTab === 'done' ? 'Завершённых проектов пока нет' : 'Проектов в работе нет'}
+          </strong>
+          <p class="mute small">
+            {shownTab === 'done'
+              ? 'Проект переезжает сюда, как только в редакторе выбран статус «завершён».'
+              : 'Все проекты завершены — новый проект появится здесь.'}
+          </p>
+          {#if shownTab === 'active'}
+            <button class="btn btn-primary" onclick={openNewProject}>Создать проект</button>
+          {/if}
+        </div>
       {/if}
     </div>
   {/if}
@@ -429,6 +504,50 @@
 
   .page-head p {
     margin: 0;
+  }
+
+  /* Подвкладки повторяют шапку «Бюджета»: те же таблетки и прокрутка на телефоне. */
+  .tabs {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 7px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-elev);
+    color: var(--text-dim);
+    font-size: 0.85rem;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+
+  .tab-btn.on {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent);
+  }
+
+  .tab-count {
+    font-size: 0.72rem;
+    color: var(--text-mute);
+  }
+
+  .tab-btn.on .tab-count {
+    color: color-mix(in srgb, var(--accent) 75%, var(--text-mute));
   }
 
   .empty-card {

@@ -163,7 +163,22 @@ check(
   'Проекты: плитки ленты прилипают при прокрутке (scroll-snap-align)'
 );
 
-// 3. Тач-таргеты перемещения карточки на телефоне.
+// 3. Подвкладки «Проектов»: таблетки прокручиваются, а не растягивают страницу.
+const projectPageRules = parseRules(styleOf(path.join(root, 'src/lib/pages/ProjectsPage.svelte')));
+const projectTabs = projectPageRules.filter((rule) => selectorsOf(rule.selector).includes('.tabs'));
+check(
+  projectTabs.some((rule) => normalize(rule.decls.get('overflow-x')) === 'auto'),
+  'Проекты: подвкладки прокручиваются по горизонтали (overflow-x: auto)'
+);
+const projectTabButtons = projectPageRules.filter((rule) =>
+  selectorsOf(rule.selector).includes('.tab-btn')
+);
+check(
+  projectTabButtons.some((rule) => normalize(rule.decls.get('flex')) === '0 0 auto'),
+  'Проекты: кнопки подвкладок не сжимаются (flex: 0 0 auto)'
+);
+
+// 4. Тач-таргеты перемещения карточки на телефоне.
 const mobileMoves = projectsRules.filter((rule) => selectorsOf(rule.selector).includes('.mv'));
 check(
   mobileMoves.some(
@@ -172,7 +187,7 @@ check(
   'Проекты: кнопки перемещения на телефоне не меньше 40×36'
 );
 
-// 4. Без мета viewport мобильные медиа-правила не срабатывают вовсе.
+// 5. Без мета viewport мобильные медиа-правила не срабатывают вовсе.
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 check(
   /<meta[^>]+name="viewport"[^>]+width=device-width/i.test(html),
