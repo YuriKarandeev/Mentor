@@ -96,6 +96,8 @@
   const topicId = $derived(route.name === 'topic' ? route.id : '');
   const topicTab = $derived(route.name === 'topic' ? route.tab : 'plan');
   const projectId = $derived(route.name === 'projects' ? route.id : '');
+  /** Подвкладка «Проектов» тоже живёт в адресе: `#/projects/done`. */
+  const projectTab = $derived(route.name === 'projects' ? route.tab : 'active');
 </script>
 
 {#if !booted}
@@ -150,7 +152,7 @@
       {:else if route.name === 'health'}
         <HealthPage />
       {:else if route.name === 'projects'}
-        <ProjectsPage id={projectId} />
+        <ProjectsPage id={projectId} tab={projectTab} />
       {:else if route.name === 'timeline'}
         <TimelinePage />
       {:else if route.name === 'budget'}

@@ -3,6 +3,8 @@
  * Состояние реактивное — компоненты читают router.route.name.
  */
 
+import { parseProjectsPath, type ProjectTab } from './utils/projects';
+
 export type Route =
   | { name: 'topics' }
   | { name: 'new-topic' }
@@ -10,7 +12,7 @@ export type Route =
   | { name: 'calendar' }
   | { name: 'tasks' }
   | { name: 'health' }
-  | { name: 'projects'; id: string }
+  | { name: 'projects'; id: string; tab: ProjectTab }
   | { name: 'timeline' }
   | { name: 'budget'; tab: BudgetTab }
   | { name: 'assistant' }
@@ -44,7 +46,9 @@ function parse(hash: string): Route {
   if (head === 'tasks') return { name: 'tasks' };
   if (head === 'health') return { name: 'health' };
   if (head === 'projects') {
-    return { name: 'projects', id: parts[1] ? decodeURIComponent(parts[1]) : '' };
+    // Хвост адреса — подвкладка (`done`, `active`) или id проекта;
+    // старые ссылки `#/projects/proj_…` продолжают работать.
+    return { name: 'projects', ...parseProjectsPath(parts.slice(1)) };
   }
   if (head === 'timeline') return { name: 'timeline' };
   if (head === 'budget') {

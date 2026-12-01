@@ -33,6 +33,8 @@ Cloudflare, тогда ключ остаётся на сервере: он пр�
   внутри колонки, прогресс считается по готовым. Доска и карточки синхронизируются, попадают
   в экспорт JSON, а удаление проекта уносит его карточки и из облака. Проекты со статусом
   «завершён» переезжают на подвкладку «Завершённые» — в общем списке остаются только текущие.
+  Подвкладка живёт в адресе (`#/projects/done`), поэтому ссылку можно сохранить, а обновление
+  страницы не возвращает к «В работе».
   Помощник умеет проекты
   словами: «добавь в проект „Ремонт“ карточку „Выбрать плитку“», «перенеси карточку в работу» —
   инструмент `project_actions` (`project.create/update`, `card.create/update/move/done/delete`),
@@ -256,7 +258,7 @@ src/
   app.css                  токены темы, кнопки, карточки, стили markdown
   lib/
     router.svelte.ts       hash-роутер (#/topics, #/topic/<id>/<tab>, #/calendar, #/tasks, #/health,
-                           #/projects/<id>, #/budget/<tab>, #/assistant, #/library, #/more, #/settings)
+                           #/projects/<tab|id>, #/budget/<tab>, #/assistant, #/library, #/more, #/settings)
     theme.ts               применение темы (dark/light/system)
     api/
       conn.ts              выбор соединения: прямой ключ (api.deepseek.com) или прокси

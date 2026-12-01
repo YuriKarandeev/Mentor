@@ -66,6 +66,32 @@ export function projectsOnTab<T extends { status: string }>(projects: T[], tab: 
   return projects.filter((project) => projectTab(project) === tab);
 }
 
+/** Адрес раздела: у «В работе» он общий, у «Завершённых» — свой. */
+export function projectsPath(tab: ProjectTab): string {
+  return tab === 'done' ? '/projects/done' : '/projects';
+}
+
+/**
+ * Разбор хвоста адреса «Проектов»: пусто — «В работе», `done`/`active` —
+ * подвкладка, иначе id проекта. Id всегда начинается с `proj_` (`uid('proj')`),
+ * поэтому литерал подвкладки не может совпасть с id и старые ссылки вида
+ * `#/projects/proj_…` работают как раньше. Битая процентная запись не роняет
+ * роутер — вместо неё пустой id.
+ */
+export function parseProjectsPath(parts: string[]): { id: string; tab: ProjectTab } {
+  const [head = ''] = parts;
+  if (head === 'done' || head === 'active') return { id: '', tab: head };
+  return { id: decodeId(head), tab: 'active' };
+}
+
+function decodeId(value: string): string {
+  try {
+    return value ? decodeURIComponent(value) : '';
+  } catch {
+    return '';
+  }
+}
+
 export function normalizeColumn(value: unknown): CardColumn {
   return value === 'doing' || value === 'done' ? value : 'todo';
 }

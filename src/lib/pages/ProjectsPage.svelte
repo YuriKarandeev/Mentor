@@ -32,18 +32,18 @@
     projectSpan,
     projectTab,
     projectsOnTab,
+    projectsPath,
     spanLabel,
     type CardColumn,
     type ProjectTab
   } from '../utils/projects';
 
-  let { id = '' }: { id?: string } = $props();
+  /** Адрес раздела задаёт подвкладку: `#/projects/done` — «Завершённые». */
+  let { id = '', tab = 'active' }: { id?: string; tab?: ProjectTab } = $props();
 
   let projects = $state<Project[]>([]);
   let cards = $state<ProjectCard[]>([]);
   let loading = $state(true);
-  /** Выбранная подвкладка: завершённые проекты живут отдельно от текущих. */
-  let tab = $state<ProjectTab>('active');
 
   let projectOpen = $state(false);
   let editingProject = $state<Project | null>(null);
@@ -63,7 +63,7 @@
     return target ? projectTab(target) : null;
   });
 
-  /** Адрес главнее ручного выбора: он всегда указывает на проект своей подвкладки. */
+  /** Id проекта важнее подвкладки из адреса: он всегда в своей подвкладке. */
   const shownTab = $derived(tabOfId ?? tab);
   const visible = $derived(shownTab === 'done' ? finishedProjects : activeProjects);
 
@@ -114,19 +114,18 @@
   /**
    * Переключение подвкладки: выбор переезжает на первый проект нового набора,
    * иначе адрес остался бы на проекте прежней подвкладки и вернул бы её назад.
-   * Пустая подвкладка уводит на общий адрес раздела, подвкладка при этом остаётся.
+   * Пустая подвкладка уводит на её собственный адрес — «Завершённые» остаются
+   * выбранными и после перезагрузки.
    */
   function selectTab(next: ProjectTab): void {
     if (next === shownTab) return;
-    tab = next;
     const first = (next === 'done' ? finishedProjects : activeProjects)[0];
-    router.go(first ? `/projects/${encodeURIComponent(first.id)}` : '/projects');
+    router.go(first ? `/projects/${encodeURIComponent(first.id)}` : projectsPath(next));
   }
 
-  /** Общий список без выбранного проекта: подвкладка сохраняется. */
+  /** Общий список без выбранного проекта: подвкладка сохраняется в адресе. */
   function backToList(): void {
-    tab = shownTab;
-    router.go('/projects');
+    router.go(projectsPath(shownTab));
   }
 
   function openNewProject(): void {

@@ -38,10 +38,12 @@ const {
   nextOrder,
   normalizeColumn,
   normalizeOrder,
+  parseProjectsPath,
   planMove,
   planShift,
   projectSpan,
   projectsOnTab,
+  projectsPath,
   projectTab,
   spanLabel
 } = util;
@@ -142,6 +144,30 @@ check(
   'фильтр подвкладки не меняет исходный список проектов'
 );
 check(projectsOnTab([], 'done').length === 0, 'пустой список даёт пустую подвкладку');
+
+/* ---------- адрес подвкладки: deep links и перезагрузка ---------- */
+
+check(projectsPath('active') === '/projects', 'адрес «В работе» — общий раздел без хвоста');
+check(projectsPath('done') === '/projects/done', 'у «Завершённых» свой адрес — ссылку можно сохранить');
+const tailOf = (path) => path.split('/').filter(Boolean).slice(1);
+check(
+  PROJECT_TABS.every((tab) => parseProjectsPath(tailOf(projectsPath(tab))).tab === tab),
+  'адрес подвкладки читается обратно тем же табом'
+);
+check(
+  parseProjectsPath([]).id === '' && parseProjectsPath([]).tab === 'active',
+  'пустой адрес открывает «В работе»'
+);
+check(parseProjectsPath(['done']).tab === 'done', 'адрес #/projects/done открывает «Завершённые»');
+check(parseProjectsPath(['active']).tab === 'active', 'адрес #/projects/active открывает «В работе»');
+const parsedOldLink = parseProjectsPath(['proj_abc']);
+check(
+  parsedOldLink.id === 'proj_abc' && parsedOldLink.tab === 'active',
+  'старая ссылка #/projects/<id> работает и открывает «В работе»'
+);
+check(parseProjectsPath(['proj%20x']).id === 'proj x', 'процентная запись в id раскодируется');
+check(parseProjectsPath(['proj%']).id === '', 'битая процентная запись не роняет роутер');
+check(parseProjectsPath(['proj_x', 'done']).id === 'proj_x', 'лишний хвост адреса не мешает открыть проект');
 
 const datedSpan = projectSpan(
   { startDate: '2026-03-01', dueDate: '2026-04-30', createdAt: 1 },
