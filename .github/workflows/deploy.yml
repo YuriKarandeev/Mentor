@@ -71,6 +71,9 @@ jobs:
       - name: Project board tests
         run: npm run test:projects
 
+      - name: Responsive layout tests
+        run: npm run test:responsive
+
       - name: Timeline tests
         run: npm run test:timeline
 

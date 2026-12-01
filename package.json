@@ -20,6 +20,7 @@
     "report:assistant": "node scripts/report-assistant-backup.mjs",
     "test:tasks": "node scripts/test-tasks.mjs",
     "test:projects": "node scripts/test-projects.mjs",
+    "test:responsive": "node scripts/test-responsive.mjs",
     "test:timeline": "node scripts/test-timeline.mjs",
     "test:budget": "node scripts/test-budget.mjs",
     "test:reminders": "node scripts/test-reminders.mjs",

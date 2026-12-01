@@ -56,6 +56,23 @@
     current ? projectSpan(current, currentCards) : { start: '', end: '', undated: true }
   );
 
+  /** Лента проектов: на телефоне она горизонтальная, поэтому держим выбор в зоне видимости. */
+  let strip = $state<HTMLUListElement | null>(null);
+
+  $effect(() => {
+    const list = strip;
+    const selected = current?.id;
+    if (!list || !selected) return;
+    // На широком экране лента вертикальная — прокручивать нечего.
+    if (!window.matchMedia('(max-width: 900px)').matches) return;
+    const tile = list.querySelector<HTMLElement>('.project.on');
+    if (!tile) return;
+    const offset =
+      tile.getBoundingClientRect().left - list.getBoundingClientRect().left + list.scrollLeft;
+    const left = Math.max(0, offset - (list.clientWidth - tile.clientWidth) / 2);
+    list.scrollTo({ left, behavior: 'smooth' });
+  });
+
   async function load(): Promise<void> {
     const [list, own] = await Promise.all([allProjects(), allProjectCards()]);
     projects = list;
@@ -239,7 +256,7 @@
           <strong>Проекты</strong>
           <span class="mute tiny">{projects.length}</span>
         </div>
-        <ul class="projects">
+        <ul class="projects" bind:this={strip}>
           {#each projects as project (project.id)}
             {@const own = cards.filter((card) => card.projectId === project.id)}
             {@const stats = boardProgress(own)}
@@ -277,7 +294,7 @@
                     : ''}
                 </p>
               </div>
-              <div class="row" style="gap: 6px">
+              <div class="row head-actions">
                 <button class="btn btn-sm" onclick={() => openProject(current)}>Изменить</button>
                 <button class="btn btn-sm btn-primary" onclick={() => openNewCard('todo')}>
                   + Карточка
@@ -519,6 +536,10 @@
     margin: 0;
   }
 
+  .head-actions {
+    gap: 6px;
+  }
+
   .project-title {
     margin: 0 0 2px;
     font-size: 1.15rem;
@@ -634,18 +655,28 @@
   }
 
   @media (max-width: 900px) {
+    /* minmax(0, 1fr), а не 1fr: иначе горизонтальная лента проектов растягивает
+       трек до своего min-content, документ становится шире экрана и iOS
+       показывает страницу «как на ПК» (shrink-to-fit). */
     .layout {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .list-card {
+      min-width: 0;
     }
 
     .projects {
       flex-direction: row;
       overflow-x: auto;
+      max-width: 100%;
       padding-bottom: 4px;
+      scroll-snap-type: x proximity;
     }
 
     .projects li {
       flex: 0 0 auto;
+      scroll-snap-align: start;
     }
 
     .project {
@@ -653,7 +684,24 @@
     }
 
     .board {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 560px) {
+    /* Кнопки шапки проекта уходят на свою строку, чтобы не сжимать заголовок. */
+    .head-actions {
+      width: 100%;
+    }
+
+    .head-actions .btn {
+      flex: 1;
+    }
+
+    /* Тач-таргеты: 28×26 на телефоне слишком мелкие. */
+    .mv {
+      width: 40px;
+      height: 36px;
     }
   }
 </style>

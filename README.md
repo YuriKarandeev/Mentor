@@ -113,6 +113,7 @@ npm run test:health # здоровье: состояния, слоты, лека
 npm run test:backup # копия: разбор JSON, ошибки файла, план полной замены и его применение
 npm run test:tasks  # дела: дни недели, отметки по дням, действия task.* и промпт
 npm run test:projects # проекты: колонки, порядок, прогресс, даты, действия project.*/card.* и промпт
+npm run test:responsive # адаптив: одноколоночные сетки через minmax(0, 1fr), лента и тач-таргеты
 npm run test:timeline # лента: календарь, месяцы, повторы дел, наложения и «Без даты»
 npm run test:budget # бюджет: деньги в копейках, остатки, конверты, обязательства, капитал
 npm run test:reminders # напоминания: сводка, тихие часы, горизонт, дедупликация
@@ -218,7 +219,7 @@ GitHub отключает scheduled workflow после 60 дней без ак�
 Живой адрес: **https://yurikarandeev.github.io/Mentor/**
 
 Workflow `.github/workflows/deploy.yml` собирает проект и публикует `dist` при пуше в `main`
-(шаги: `npm ci` → проверка нативного биндинга rolldown → `npm run check` → `npm run test:sync` → `npm run test:stream` → `npm run test:conn` → `npm run test:plan` → `npm run test:planner` → `npm run test:health` → `npm run test:backup` → `npm run test:tasks` → `npm run test:projects` → `npm run test:timeline` → `npm run test:budget` → `npm run test:reminders` → `npm run test:push` → иконки → `npm run build` → `npm run smoke`).
+(шаги: `npm ci` → проверка нативного биндинга rolldown → `npm run check` → `npm run test:sync` → `npm run test:stream` → `npm run test:conn` → `npm run test:plan` → `npm run test:planner` → `npm run test:health` → `npm run test:backup` → `npm run test:tasks` → `npm run test:projects` → `npm run test:responsive` → `npm run test:timeline` → `npm run test:budget` → `npm run test:reminders` → `npm run test:push` → иконки → `npm run build` → `npm run smoke`).
 `BASE_PATH` подставляется автоматически: `/<repo>/`. Роутинг — hash-based, поэтому deep links
 работают без серверных rewrite-правил.
 

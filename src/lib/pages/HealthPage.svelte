@@ -720,8 +720,10 @@
   }
 
   @media (max-width: 760px) {
+    /* minmax(0, 1fr): «1fr» тянется до min-content содержимого и может
+       растянуть документ шире экрана телефона. */
     .layout {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -739,7 +741,7 @@
     }
 
     .slots {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
 
     .cell {
