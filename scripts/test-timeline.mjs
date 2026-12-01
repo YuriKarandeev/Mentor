@@ -302,6 +302,71 @@ const early = buildTimeline({
 check(early.todayIndex === 0, 'сегодня в первом дне горизонта');
 check(early.rows[0].items[0].clipped, 'проект за горизонтом помечен обрезанным');
 
+/* ---------- завершённые проекты в ленте ---------- */
+
+const finishedProjects = [
+  { id: 'p6', title: 'Готовый', status: 'done', startDate: '2026-11-03', dueDate: '2026-11-14', createdAt: nowStamp },
+  { id: 'p7', title: 'Готовый без дат', status: 'done', startDate: '', dueDate: '', createdAt: nowStamp },
+  { id: 'p8', title: 'Текущий', status: 'active', startDate: '2026-11-10', dueDate: '2026-11-20', createdAt: nowStamp }
+];
+const finishedCards = [
+  { id: 'c6', projectId: 'p6', title: 'Сделано', column: 'done', dueDate: '2026-11-12' },
+  { id: 'c7', projectId: 'p7', title: 'Идея', column: 'todo', dueDate: '' }
+];
+
+const withFinished = buildTimeline({
+  projects: finishedProjects,
+  cards: finishedCards,
+  from: '2026-11-01',
+  to: '2026-11-30'
+});
+check(withFinished.counts.projects === 2, 'без фильтра завершённый проект рисуется на ленте');
+check(withFinished.counts.cards === 1, 'без фильтра видны карточки завершённого проекта');
+check(
+  withFinished.unscheduled.some((item) => item.kind === 'project' && item.id === 'p7'),
+  'без фильтра завершённый проект без дат попадает в «Без даты»'
+);
+
+const hiddenFinished = buildTimeline({
+  projects: finishedProjects,
+  cards: finishedCards,
+  from: '2026-11-01',
+  to: '2026-11-30',
+  withoutFinished: true
+});
+check(
+  hiddenFinished.rows.length === 1 && hiddenFinished.rows[0].projectId === 'p8',
+  'фильтр оставляет на ленте только текущие проекты'
+);
+check(
+  hiddenFinished.counts.projects === 1 && hiddenFinished.counts.cards === 0,
+  'карточки завершённых проектов не попадают в счётчики'
+);
+check(
+  !hiddenFinished.unscheduled.some((item) => item.kind === 'project' && item.id === 'p7'),
+  'завершённый проект без дат не висит в «Без даты»'
+);
+check(
+  !hiddenFinished.unscheduled.some((item) => item.kind === 'idea' && item.id === 'c7'),
+  'идеи завершённых проектов не попадают в «Без даты»'
+);
+check(
+  hiddenFinished.sequence.length === 1 &&
+    hiddenFinished.sequence[0].id === 'p8' &&
+    hiddenFinished.overlaps.length === 0,
+  'последовательность и наложения не видят завершённых проектов'
+);
+check(
+  buildTimeline({
+    projects: finishedProjects,
+    from: '2026-11-01',
+    to: '2026-11-30',
+    withoutFinished: false
+  }).counts.projects === 2,
+  'явное withoutFinished: false ничего не скрывает'
+);
+
+
 const blank = buildTimeline({ from: '2027-01-31', to: '2026-11-01' });
 check(blank.days === 0 && blank.rows.length === 0 && blank.todayIndex === -1, 'перевёрнутый горизонт даёт пустую модель');
 

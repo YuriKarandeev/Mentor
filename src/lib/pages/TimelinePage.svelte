@@ -12,7 +12,7 @@
   import { router } from '../router.svelte';
   import { sync } from '../sync/state.svelte';
   import { localDate } from '../utils/planner';
-  import { spanLabel } from '../utils/projects';
+  import { isFinished, spanLabel } from '../utils/projects';
   import {
     buildTimeline,
     daysBetween,
@@ -38,6 +38,8 @@
   let showCards = $state(true);
   let showTasks = $state(true);
   let showEvents = $state(false);
+  /** Завершённые проекты на ленте скрыты по умолчанию: ресурсы они уже не занимают. */
+  let showFinished = $state(false);
 
   const today = localDate(Date.now());
   const dayWidth = $derived(scale === 'days' ? 22 : 4);
@@ -51,9 +53,13 @@
       events: showEvents ? events : [],
       from: range.from,
       to: range.to,
-      today
+      today,
+      withoutFinished: !showFinished
     })
   );
+
+  /** Сколько завершённых проектов скрыто фильтром — подсказка в пустой ленте. */
+  const finishedCount = $derived(projects.filter(isFinished).length);
 
   /** Проекты с датами наоборот: срок раньше начала — полоса врёт. */
   const reversed = $derived(
@@ -151,7 +157,8 @@
       <h1>Лента</h1>
       <p class="muted small">
         Проекты, их карточки, дела и события на одной шкале. Поля «Начало» и «Срок» в проекте
-        задают полосу, остальное подтягивается само.
+        задают полосу, остальное подтягивается само. Завершённые проекты скрыты — их включает
+        фильтр «Завершённые».
       </p>
     </div>
     <div class="row wrap" style="gap: 6px">
@@ -183,6 +190,10 @@
       <input type="checkbox" bind:checked={showEvents} />
       События
     </label>
+    <label class="toggle" title="Завершённые проекты занимают место на шкале, но ресурсы уже не держат">
+      <input type="checkbox" bind:checked={showFinished} />
+      Завершённые
+    </label>
     <span class="grow"></span>
     <span class="chip">{spanLabel(model.from, model.to)}</span>
     {#if model.todayIndex >= 0}
@@ -199,6 +210,12 @@
         Создайте проект с датой начала, поставьте карточке срок или заведите дело — всё появится
         здесь.
       </p>
+      {#if finishedCount > 0 && !showFinished}
+        <p class="mute small">
+          Завершённых проектов: {finishedCount}. Они скрыты — включите фильтр «Завершённые», чтобы
+          увидеть их полосы.
+        </p>
+      {/if}
     </div>
   {:else}
     <div class="timeline-card card">

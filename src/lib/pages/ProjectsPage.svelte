@@ -29,6 +29,7 @@
     boardOf,
     boardProgress,
     dueLabel,
+    isFinished,
     projectSpan,
     projectTab,
     projectsOnTab,
@@ -131,6 +132,22 @@
   function openNewProject(): void {
     editingProject = null;
     projectOpen = true;
+  }
+
+  /**
+   * «Вернуть в работу»: статус снова «активный». Проект сразу переезжает на
+   * подвкладку «В работе», а адрес остаётся прежним — id проекта не меняется,
+   * поэтому показанная подвкладка пересчитывается сама.
+   */
+  async function reopenCurrent(): Promise<void> {
+    if (!current) return;
+    try {
+      await updateProject(current.id, { status: 'active' });
+      await load();
+      toasts.success('Проект возвращён в работу');
+    } catch (e) {
+      toasts.error(e instanceof Error ? e.message : String(e));
+    }
   }
 
   function openProject(project: Project | null): void {
@@ -355,6 +372,9 @@
                 </p>
               </div>
               <div class="row head-actions">
+                {#if isFinished(current)}
+                  <button class="btn btn-sm" onclick={reopenCurrent}>Вернуть в работу</button>
+                {/if}
                 <button class="btn btn-sm" onclick={() => openProject(current)}>Изменить</button>
                 <button class="btn btn-sm btn-primary" onclick={() => openNewCard('todo')}>
                   + Карточка

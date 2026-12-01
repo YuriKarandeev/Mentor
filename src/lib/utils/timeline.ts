@@ -140,6 +140,12 @@ export interface TimelineInput {
   to: string;
   /** Сегодняшняя дата для отметки «сегодня» и просрочки; пусто — не считаем. */
   today?: string;
+  /**
+   * Не показывать завершённые проекты (`status: 'done'`) и их карточки.
+   * «Лента» включает флаг по умолчанию: завершённая работа не занимает
+   * ресурсы, а её полосы только удлиняют диаграмму.
+   */
+  withoutFinished?: boolean;
 }
 
 export interface TimelineModel {
@@ -369,6 +375,11 @@ export function buildTimeline(input: TimelineInput): TimelineModel {
   const days = daysBetween(from, to) + 1;
   const todayIndex = today ? daysBetween(from, today) : -1;
   const cards = input.cards ?? [];
+  // Завершённые проекты уходят вместе со своими карточками: иначе они остались
+  // бы в «Без даты» и в счётчиках, хотя на диаграмме их нет.
+  const projects = (input.projects ?? []).filter(
+    (project) => project && !(input.withoutFinished && project.status === 'done')
+  );
   const counts: TimelineCounts = { ...EMPTY_COUNTS };
   const unscheduled: UnscheduledItem[] = [];
 
@@ -382,7 +393,7 @@ export function buildTimeline(input: TimelineInput): TimelineModel {
     cards: Array<{ card: TimelineCard; date: string }>;
   }> = [];
 
-  for (const project of input.projects ?? []) {
+  for (const project of projects) {
     if (!project || !String(project.title ?? '').trim()) continue;
     const own = cards.filter((card) => card && card.projectId === project.id);
     const span = projectSpan(project, own);

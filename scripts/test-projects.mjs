@@ -144,6 +144,18 @@ check(
   'фильтр подвкладки не меняет исходный список проектов'
 );
 check(projectsOnTab([], 'done').length === 0, 'пустой список даёт пустую подвкладку');
+// «Вернуть в работу» — это смена статуса: проект возвращается на подвкладку «В работе».
+const finishedRow = { id: 'r', status: 'done' };
+const reopenedRow = { ...finishedRow, status: 'active' };
+check(
+  !isFinished(reopenedRow) && projectTab(reopenedRow) === 'active',
+  '«Вернуть в работу» переводит проект на подвкладку «В работе»'
+);
+check(
+  projectsOnTab([reopenedRow], 'done').length === 0 && projectsOnTab([reopenedRow], 'active').length === 1,
+  'после возврата проект не остаётся в «Завершённых»'
+);
+check(isFinished(finishedRow), 'исходный проект до возврата считается завершённым');
 
 /* ---------- адрес подвкладки: deep links и перезагрузка ---------- */
 
